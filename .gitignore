@@ -1,0 +1,9 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+target/
+.gradle/
+build/
