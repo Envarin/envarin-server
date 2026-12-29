@@ -33,3 +33,17 @@ python3 examples/lab/run.py --client ../envarin --workload-identity
 The [federation test](../examples/lab/federation_test.py) provisions a loopback Kubernetes API and disposable Keycloak realm. It exercises real service account TokenRequests, a local signing fixture for the GitHub issuer, and the Dart login path. It checks audience, wrong subject, wrong signature, expiry, client mismatch and replay. It uses pinned fixture verification keys. It does not contact GitHub Actions or test live JWKS rotation.
 
 The [leased deployment](../examples/lab/leased_deployment.dart) adds a dedicated deployment identity in a temporary realm. It publishes the lease profile digest in an encrypted release and tests runtime login, renewal, synchronous cleanup and a signed encrypted exit report. See `protocol/workload-identity.md` and `integrations/github-actions/README.md` in the client checkout for workload and workflow setup.
+
+## Protected device lab
+
+With the matching client checkout, install SoftHSM and the client's `integrations/protection/requirements-test.txt` into the lab Python environment. Set the standard Vault and envtest paths above. Use absolute paths to the installed SoftHSM library and utility.
+
+```sh
+export SOFTHSM_MODULE=/usr/lib/softhsm/libsofthsm2.so
+export SOFTHSM_UTIL=/usr/bin/softhsm2-util
+python3 examples/lab/run.py --client ../envarin --workload-identity --protected-device
+```
+
+This opt-in path creates a temporary token with a simulator PIN and a dedicated AES key. It calls the public provisioning command twice, verifies fingerprint stability and uses the public contact to publish an owner-signed release. The deployment receives a projected Kubernetes token and a protected profile with empty stdin. It requests a database lease, runs the test program and submits an encrypted report. The lab checks the result and PostgreSQL role removal. All provider access stays on the client host. The server continues enforcing its existing grants and cannot attest to the client's hardware.
+
+See the matching client's `integrations/protection/README.md` for trust boundaries, replacement procedures and TPM, PKCS#11 and AWS KMS profiles.

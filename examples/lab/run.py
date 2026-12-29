@@ -286,7 +286,10 @@ if __name__ == "__main__":
     parser.add_argument("--interactive", action="store_true", help="Also open the real browser and CLI on a terminal")
     parser.add_argument("--workspace", action="store_true", help="Run an empty multi-account lab for separate CLI terminals")
     parser.add_argument("--workload-identity",action="store_true",help="Include the isolated Kubernetes and Vault database lease scenario")
+    parser.add_argument("--protected-device", action="store_true", help="Provision the leased workload with disposable SoftHSM")
     args = parser.parse_args()
+    if args.protected_device and not args.workload_identity:
+        parser.error("--protected-device requires --workload-identity")
     if (args.interactive or args.workspace) and not (args.client and sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error("Interactive labs require --client and a terminal")
     if args.workload_identity:
@@ -294,6 +297,7 @@ if __name__ == "__main__":
             parser.error("--workload-identity requires --client and a noninteractive lab")
         from federation_test import leased_realm
         with leased_realm(args.client.resolve()) as fixture:
+            fixture.protected_device = args.protected_device
             SECRETS["LAB_REALM_FILE"]=str(fixture.home/"lease-realm.json")
             run(args.client.resolve(),False,lease=fixture)
     else:

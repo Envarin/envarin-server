@@ -8,9 +8,40 @@ Future<void> leasedDeployment(
 ) async {
   final lab = config['lease'] as Json;
   final machine = config['identities']['workload'];
-  final dir = Directory(machine['directory']);
-  final pub = '${dir.path}/leased.public';
-  final pin = await Workload(dir, 'laptop', machine['unlock']).publicKey(pub);
+  final protected = lab.containsKey('protection');
+  final dir = Directory(protected ? lab['directory'] : machine['directory']);
+  final label = protected ? 'worker' : 'laptop';
+  final runtime = <String, String>{
+    'ENVARIN_POC_DEVICE': Platform.environment['ENVARIN_POC_DEVICE']!,
+    'ENVARIN_KUBERNETES_TOKEN_FILE': lab['projected'],
+    if (protected) 'ENVARIN_DEVICE_PROFILE': lab['protection'],
+  };
+  final pub = protected
+      ? '${dir.path}/device.public'
+      : '${dir.path}/leased.public';
+  final String pin;
+  if (protected) {
+    Future<String> provision() async {
+      final result = await Process.run(
+        Platform.resolvedExecutable,
+        [config['cli'], 'workload', 'provision', dir.path, label],
+        environment: runtime,
+        includeParentEnvironment: false,
+      );
+      check(
+        result.exitCode == 0 &&
+            result.stderr == '' &&
+            result.stdout.trim().isNotEmpty,
+        'Automatic device creation',
+      );
+      return result.stdout.trim();
+    }
+
+    pin = await provision();
+    check(await provision() == pin, 'Device identity changed on restart');
+  } else {
+    pin = await Workload(dir, label, machine['unlock']).publicKey(pub);
+  }
   Future<dynamic> enter(String line) => owner.admin.run(
     line.split(' '),
     (prompt) => switch (prompt) {
@@ -34,7 +65,7 @@ Future<void> leasedDeployment(
       'workload',
       'run-leased',
       dir.path,
-      'laptop',
+      label,
       config['issuer'],
       config['api'],
       'lab-leased',
@@ -47,15 +78,12 @@ Future<void> leasedDeployment(
       lab['program'],
       lab['port'],
     ],
-    environment: {
-      'ENVARIN_POC_DEVICE': Platform.environment['ENVARIN_POC_DEVICE']!,
-      'ENVARIN_KUBERNETES_TOKEN_FILE': lab['projected'],
-    },
+    environment: runtime,
     includeParentEnvironment: false,
   );
   final output = process.stdout.transform(utf8.decoder).join();
   final errors = process.stderr.transform(utf8.decoder).join();
-  process.stdin.writeln(machine['unlock']);
+  if (!protected) process.stdin.writeln(machine['unlock']);
   await process.stdin.close();
   final status = await process.exitCode;
   check(

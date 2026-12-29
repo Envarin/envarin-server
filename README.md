@@ -6,7 +6,7 @@ This Java 21 proof of concept delivers a signed, encrypted test bundle from a pu
 
 ## Workload identity
 
-Use the [federation guide](federation/README.md) to prepare scoped Keycloak clients for Kubernetes and GitHub Actions and test short-lived Vault database leases.
+Use the [federation guide](federation/README.md) to prepare scoped Keycloak clients for Kubernetes and GitHub Actions and test short-lived Vault database leases. The [protected device lab](federation/README.md#protected-device-lab) adds automatic device creation and passwordless workload startup.
 
 ## Automated secret rotation
 

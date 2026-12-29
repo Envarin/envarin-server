@@ -53,6 +53,11 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
         agent = Path(temp) / "envarin-agent"
         sp.run(["dart", "pub", "get", "--enforce-lockfile"], cwd=client / "apps/agent", check=True)
         sp.run(["dart", "compile", "exe", "apps/agent/bin/envarin_agent.dart", "-o", agent], cwd=client, check=True)
+        if lease and lease.protected_device:
+            sys.path.insert(0, str(client / "integrations/protection"))
+            from machine_fixture import profile
+            path, directory = profile(Path(temp), issuer, api, "lab-leased")
+            lease.settings.update(protection=str(path), directory=str(directory))
         identities = {}
         for role in (*ROLES, "personal", "workload", "pipeline", "agent", "witness"):
             root, unlock = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
@@ -166,6 +171,8 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                     elif message == "check-lease" and lease:
                         if lease.db.execute("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'v-%'").fetchone()[0]:
                             raise RuntimeError("Unrevoked workload role")
+                        if lease.protected_device:
+                            print("PASS  Protected device provisioning, stable identity and empty workload stdin")
                         print("PASS  Projected login, signed release, Vault credential renewal, role removal and encrypted report")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
