@@ -136,6 +136,39 @@ def test(client, issuer, api, passwords, restart, sql):
                         print("PASS  Signed retention, overlapping holds, authorized expiration and environment isolation")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
+                    elif message == "check-retirements":
+                        # Check terminal effects after reinstatement, including a
+                        # replay with a new grant UUID but an old encapsulation.
+                        sql("""BEGIN;
+                            DO $$
+                            DECLARE g config_grant%ROWTYPE; inv uuid:=gen_random_uuid();
+                            BEGIN
+                                SELECT c.* INTO STRICT g FROM config_grant c JOIN project_invite i
+                                    ON i.id=c.invitation JOIN access_review a ON a.environment_id=i.environment_id
+                                    WHERE a.action='automatic' AND a.target=i.organization_id::text
+                                    AND a.snapshot @> jsonb_build_object('bindings',jsonb_build_array(
+                                        jsonb_build_object('kind','grant','id',c.id))) LIMIT 1;
+                                IF g.revoked_at IS NULL OR EXISTS (SELECT FROM project_invite
+                                    WHERE id=g.invitation AND (state<>'revoked' OR provision IS NOT NULL))
+                                    OR EXISTS (SELECT FROM change_reviewer WHERE invitation=g.invitation
+                                        AND removed_at IS NULL)
+                                THEN RAISE EXCEPTION 'Missing retirement'; END IF;
+                                INSERT INTO project_invite(id,environment_id,issuer,subject,organization_id,state)
+                                    SELECT inv,environment_id,issuer,subject,organization_id,'active'
+                                    FROM project_invite WHERE id=g.invitation;
+                                IF NOT FOUND THEN RAISE EXCEPTION 'Reinstatement failed'; END IF;
+                                INSERT INTO config_grant(id,set_id,revision,invitation,rights,packet)
+                                    VALUES(gen_random_uuid(),g.set_id,g.revision,inv,g.rights,g.packet);
+                                IF FOUND THEN RAISE EXCEPTION 'Envelope reused'; END IF;
+                                INSERT INTO config_grant(id,set_id,revision,invitation,rights,packet)
+                                    VALUES(gen_random_uuid(),g.set_id,g.revision,inv,g.rights,
+                                        jsonb_set(g.packet,'{envelope,encapsulation}',to_jsonb('fresh'::text)));
+                                IF NOT FOUND THEN RAISE EXCEPTION 'Fresh envelope blocked'; END IF;
+                            END $$;
+                            ROLLBACK;""")
+                        print("PASS  Retired provision, shares and reviewer authority, blocked envelope reuse")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
                     elif message == "check-pipeline":
                         for table in ("agent_job", "schema_pipeline", "schema_submission", "config_revision", "config_change", "administration_event"):
                             counts = sql(f"""SELECT count(*), count(*) FILTER (WHERE row_to_json(t)::text ~

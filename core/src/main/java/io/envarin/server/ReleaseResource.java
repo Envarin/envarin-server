@@ -60,8 +60,8 @@ public class ReleaseResource {
         db.one("SELECT id FROM project_environment WHERE id=? AND project_id=? AND owner_device=?",
                 env, set.project(), actor.device());
         if (!db.rows("""
-                SELECT id FROM agent_job WHERE set_id=? AND revision=? AND environment_id=?
-                  AND (governance_proof IS NULL OR expires_at<=clock_timestamp() OR checked_at IS NULL OR checked_at<=clock_timestamp()-interval '7 days')
+                SELECT id FROM agent_job j WHERE set_id=? AND revision=? AND environment_id=?
+                  AND (NOT job_allowed(j) OR governance_proof IS NULL OR expires_at<=clock_timestamp() OR checked_at IS NULL OR checked_at<=clock_timestamp()-interval '7 days')
                 """,setId,set.revision(),env).isEmpty()) throw new ClientErrorException(409);
         db.rows("""
                 UPDATE config_release SET revoked_at=clock_timestamp()
@@ -82,8 +82,9 @@ public class ReleaseResource {
         return reply(db.rows("""
                 SELECT id,environment_id,target_id,revision,client_id,expires_at::text AS expires,
                     coalesce(packet->'context'->>11,'unavailable') AS readiness,
-                    revision=? AND revoked_at IS NULL AND expires_at>clock_timestamp() AS current
-                FROM config_release WHERE set_id=? ORDER BY created_at DESC
+                    revision=? AND revoked_at IS NULL AND expires_at>clock_timestamp()
+                        AND service_allowed(r.environment_id,r.issuer,r.subject,r.client_id) AS current
+                FROM config_release r WHERE set_id=? ORDER BY created_at DESC
                 """, set.revision(),setId));
     }
 
@@ -117,7 +118,7 @@ public class ReleaseResource {
                 JOIN membership m ON m.id=a.membership_id
                 JOIN member_device d ON d.id=s.holder AND d.membership_id=m.id
                 WHERE r.id=? AND r.issuer=? AND r.subject::text=? AND r.client_id=?
-                  AND r.revision=s.head AND r.expires_at>clock_timestamp() AND r.revoked_at IS NULL
+                  AND service_allowed(r.environment_id,r.issuer,r.subject,r.client_id) AND r.revision=s.head AND r.expires_at>clock_timestamp() AND r.revoked_at IS NULL
                   AND m.suspended_at IS NULL AND m.expires_at>clock_timestamp() AND d.revoked_at IS NULL
                   AND o.suspended_at IS NULL AND p.archived_at IS NULL
                 FOR SHARE OF s,r,p,m,o,d
@@ -168,7 +169,8 @@ public class ReleaseResource {
         var set = sets.owned(setId, db.actor(selected));
         var row = db.one("""
                 SELECT d.evidence::text AS public,r.workload::text AS workload,r.packet::text AS packet,
-                    r.revision=? AND r.revoked_at IS NULL AND r.expires_at>clock_timestamp() AS current
+                    r.revision=? AND r.revoked_at IS NULL AND r.expires_at>clock_timestamp()
+                        AND service_allowed(r.environment_id,r.issuer,r.subject,r.client_id) AS current
                 FROM config_release r JOIN member_device d ON d.id=? WHERE r.id=? AND r.set_id=?
                 """,set.revision(),set.holder(),id,setId);
         var reports = new ArrayList<JsonNode>();

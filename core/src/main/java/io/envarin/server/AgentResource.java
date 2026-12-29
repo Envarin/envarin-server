@@ -106,7 +106,7 @@ public class AgentResource {
                 JOIN organization_owner a ON a.organization_id=o.id
                 JOIN membership m ON m.id=a.membership_id
                 JOIN member_device d ON d.id=s.holder AND d.membership_id=m.id
-                WHERE j.governance_proof IS NOT NULL AND j.id=? AND s.id=? AND j.issuer=? AND j.subject::text=? AND j.client_id=?
+                WHERE job_allowed(j) AND j.governance_proof IS NOT NULL AND j.id=? AND s.id=? AND j.issuer=? AND j.subject::text=? AND j.client_id=?
                   AND j.expires_at>clock_timestamp() AND m.suspended_at IS NULL AND m.expires_at>clock_timestamp()
                   AND d.revoked_at IS NULL AND p.archived_at IS NULL AND o.suspended_at IS NULL
                 FOR SHARE OF s,p,m,o,d FOR UPDATE OF j
@@ -128,7 +128,7 @@ public class AgentResource {
         var old = db.one("""
                 SELECT j.agent::text,j.machine::text,j.packet::text,j.governance_proof::text
                 FROM agent_job j JOIN agent_job active ON active.receipt=?
-                WHERE j.id=active.id AND j.set_id=active.set_id AND j.revision=? AND j.revision<active.revision
+                WHERE job_allowed(j) AND j.id=active.id AND j.set_id=active.set_id AND j.revision=? AND j.revision<active.revision
                   AND j.issuer=active.issuer AND j.subject=active.subject AND j.client_id=active.client_id
                   AND j.agent=active.agent AND j.environment_id=active.environment_id
                   AND j.governance_proof IS NOT NULL AND j.expires_at>clock_timestamp()
@@ -214,7 +214,7 @@ public class AgentResource {
         var set = sets.owned(setId,db.actor(selected));
         var reports = new TreeMap<String,JsonNode>();
         for (var row : db.rows("""
-                SELECT id,result::text FROM agent_job WHERE set_id=? AND revision=? AND environment_id=?
+                SELECT id,result::text FROM agent_job j WHERE job_allowed(j) AND set_id=? AND revision=? AND environment_id=?
                   AND expires_at>clock_timestamp() AND checked_at>clock_timestamp()-interval '7 days'
                 """,setId,set.revision(),env))
             reports.put(row.get("id").toString(),JSON.readTree((String)row.get("result")));

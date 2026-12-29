@@ -70,6 +70,35 @@ class Recovery(unittest.TestCase):
         with self.assertRaises(recover.Rejected):
             recover.validate_streams(state, frames)
 
+    def test_witnessed_review_prevents_grant_resurrection(self):
+        state = empty()
+        bindings = [dict(kind="agent", id="a", set_id="s", revision=2),
+                    dict(kind="invite", id="i"), dict(kind="grant", id="g"),
+                    dict(kind="delegated-pipeline", id="ci")]
+        record = row(id="r", project_id="p", action="automatic", snapshot=dict(bindings=bindings))
+        state["access_review"] = [record]
+        frames = {"p": [["p"] * 5 + ["access-review", "r"] + ["-"] * 5 +
+                        [recover.digest(record.encode()), "-"]]}
+        state["project_invite"] = [row(id="i", state="revoked", provision=None)]
+        state["config_grant"] = [row(id="g", revoked_at="now")]
+        state["agent_job"] = [row(id="a", set_id="s", revision=2, retired_at="now")]
+        state["schema_pipeline"] = [row(id="ci", revoked_at="now")]
+        recover.validate_reviews(state, frames)
+        for table in ("project_invite", "config_grant", "schema_pipeline", "agent_job", "access_review"):
+            with self.subTest(table=table):
+                changed = copy.deepcopy(state)
+                changed[table] = []
+                with self.assertRaises(recover.Rejected):
+                    recover.validate_reviews(changed, frames)
+                with self.assertRaises(recover.Rejected):
+                    recover.continuity(state, changed)
+        state["project_invite"] = [row(id="i", state="revoked", provision="old")]
+        with self.assertRaises(recover.Rejected):
+            recover.validate_reviews(state, frames)
+        state["access_review"] = [record.replace("automatic", "confirm")]
+        with self.assertRaises(recover.Rejected):
+            recover.validate_reviews(state, frames)
+
     def test_publish_never_overwrites_or_follows_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"artifact"

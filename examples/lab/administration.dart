@@ -185,9 +185,72 @@ Future<void> main() async {
       config,
     );
     await changeTest(owner, partner, member, project, env, id, code, supplier);
+    await deny(partner.run('access-reviews $env'));
+    await owner.run('review-schedule $env user advisory 1 0 $id');
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    await owner.run('review-sweep $env');
+    final person = (await owner.run('access-reviews $env') as List).singleWhere(
+      (r) =>
+          r['category'] == 'user' &&
+          r['status'] == 'due' &&
+          (r['snapshot']['bindings'] as List).any((b) => b['id'] == id),
+    );
+    check(
+      (person['snapshot']['bindings'] as List).any(
+        (b) => b['kind'] == 'invite' && b['id'] == id && b['envelope'] != null,
+      ),
+      'Review preview covers the invitation',
+    );
+    final confirm =
+        "recertify $env user ${person['target']} confirm ${person['stamp']} $id";
+    await owner.run(confirm);
+    await deny(owner.run(confirm), 409);
+    await owner.run('review-schedule $env user mandatory 86400 60 $id');
+    await member.admin.api('GET', 'access/$id');
     await pipelineTest(owner, member, project, env, id, code, config);
     await deny(partner.run('revoke-invite $id'), 409);
-    await owner.run('revoke-invite $id');
+    await owner.run('review-schedule $env organization enforced 1 1 $id');
+    await Future<void>.delayed(const Duration(milliseconds: 2100));
+    await deny(member.admin.api('GET', 'access/$id'));
+    // Wait for the background worker without calling the manual sweep.
+    for (var attempt = 0; attempt < 20; attempt++) {
+      final queue = await owner.run('access-reviews $env') as List;
+      if (queue.any(
+        (r) => r['target'] == supplier && r['status'] == 'suspended',
+      ))
+        break;
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    check(
+      (await owner.run('review-sweep $env'))['recorded'] == 0,
+      'Sweep idempotence',
+    );
+    final companyReview = (await owner.run('access-reviews $env') as List)
+        .singleWhere((r) => r['target'] == supplier);
+    check(
+      companyReview['status'] == 'suspended',
+      'External organization suspended',
+    );
+    await deny(owner.run('invite $env $subject $supplier'), 409);
+    final history = await owner.run('review-history $env') as List;
+    check(
+      history
+                  .where(
+                    (r) =>
+                        r['action'] == 'automatic' && r['target'] == supplier,
+                  )
+                  .length ==
+              1 &&
+          history.any((r) => r['action'] == 'remind') &&
+          history.any((r) => r['action'] == 'confirm'),
+      'Immutable schedule, reminder and decision history',
+    );
+    await owner.run(
+      "recertify $env organization $supplier reinstate ${companyReview['stamp']} $id",
+    );
+    stdout.writeln('check-retirements');
+    check(stdin.readLineSync() == 'ok', 'Retired grants and envelopes');
+    await deny(owner.run('revoke-invite $id'), 409);
     await deny(member.run('read-set $configSet $id $code'));
     await deny(member.admin.api('GET', 'access/$id'));
     final direct = User(member.session, config['identities']['personal']);
@@ -203,7 +266,7 @@ Future<void> main() async {
     await owner.run('archive $project');
     await deny(direct.run('review $next'));
     stdout.writeln(
-      'PASS  Organization and project administration, targeted invitations, independent verification, approval, key rewrap, encrypted references, typed schemas, CI submission and gates, independent audit witnessing, Agent quorum verification, replay rejection, offline catch-up and CI renewal, signed readiness, atomic updates, change policies, distinct approval votes, scoped grants, proposals, exports, deployment, encrypted reports, restart, revocation and archive',
+      'PASS  Signed access reviews, automatic suspension, irreversible grant retirement, organization and project administration, targeted invitations, independent verification, approval, key rewrap, encrypted references, typed schemas, CI submission and gates, independent audit witnessing, Agent quorum verification, replay rejection, offline catch-up and CI renewal, signed readiness, atomic updates, change policies, distinct approval votes, scoped grants, proposals, exports, deployment, encrypted reports, restart, revocation and archive',
     );
   } finally {
     for (final user in users) {

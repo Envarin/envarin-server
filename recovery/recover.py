@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline PostgreSQL v11 backup and recovery. Connection settings come from libpq."""
+"""Offline PostgreSQL v12 backup and recovery. Connection settings come from libpq."""
 import argparse
 import getpass
 import hashlib
@@ -17,10 +17,10 @@ organization membership member_device organization_owner organization_invite
 project project_environment project_invite config_set config_revision config_grant
 config_proposal config_release report_challenge workload_report config_export
 change_policy change_reviewer config_change change_vote agent_job schema_pipeline
-schema_submission administration_event audit_reader audit_cursor audit_control audit_index""".split()
+schema_submission administration_event audit_reader audit_cursor audit_control audit_index access_review""".split()
 TRANSIENT = ["selected_identity", "selection_challenge"]
 IDENTITIES = {"delivery_event": "id", "administration_event": "sequence", "change_policy": "version"}
-PROFILE = "envarin.poc/postgres-v11/1"
+PROFILE = "envarin.poc/postgres-v12/1"
 LIMIT = 45 * 1024 * 1024
 SETTINGS = """SET LOCAL search_path=pg_catalog,public;
 SET LOCAL TIME ZONE 'UTC';
@@ -152,7 +152,9 @@ def denials(state):
                 identity = tuple(row[k] for k in ("slot_id", "relationship_id", "issuer", "subject", "client_id", "action"))
             else:
                 identity = row.get("id")
-            for flag in ("revoked_at", "archived_at", "suspended_at", "removed_at"):
+            if table == "agent_job":
+                identity = (row["id"], row["set_id"], row["revision"])
+            for flag in ("retired_at", "revoked_at", "archived_at", "suspended_at", "removed_at"):
                 if row.get(flag):
                     result.add((table, identity, flag))
             if row.get("state") == "revoked" or row.get("enabled") is False:
@@ -162,7 +164,7 @@ def denials(state):
 
 def continuity(old, new):
     require(denials(old) <= denials(new), "Revoked access would be restored")
-    for table in ("audit_control", "config_revision", "change_policy"):
+    for table in ("audit_control", "config_revision", "change_policy", "access_review"):
         require(set(old[table]) <= set(new[table]), "Immutable history lost")
     positions = {(r["project_id"], r["ordinal"]): r for r in rows(new, "audit_index")}
     expired = set()
@@ -181,10 +183,44 @@ def continuity(old, new):
                 "Unexplained event loss or resurrection")
 
 
+def validate_reviews(state, streams):
+    """Match the exact PostgreSQL JSONB commitments and their terminal effects."""
+    witnessed = {(project, frame[6]): frame[12] for project, frames in streams.items()
+                 for frame in frames if len(frame) == 14 and frame[5] == "access-review"}
+    records = {(r["project_id"], r["id"]): digest(raw.encode())
+               for raw in state["access_review"] for r in [json.loads(raw)]}
+    require(witnessed == records, "Review evidence differs from witness")
+    if not records:
+        return
+    revoked = {"grant": "config_grant", "pipeline": "schema_pipeline",
+               "delegated-pipeline": "schema_pipeline", "release": "config_release",
+               "reviewer": "change_reviewer", "invite": "project_invite"}
+    tables = {table: indexed(state, table) for table in set(revoked.values())}
+    jobs = {(j["id"], j["set_id"], j["revision"]): j for j in rows(state, "agent_job")}
+    for review in rows(state, "access_review"):
+        if review["action"] not in ("automatic", "suspend"):
+            continue
+        for binding in review["snapshot"]["bindings"]:
+            kind, key = binding["kind"], binding["id"]
+            if kind in ("agent", "delegate"):
+                job = jobs.get((key, binding["set_id"], binding["revision"]), {})
+                require(job.get("retired_at"), "Retired Agent authorization restored")
+                continue
+            require(kind in revoked, "Unknown retired grant type")
+            grant = tables[revoked[kind]].get(key, {})
+            if kind == "invite":
+                require(grant.get("state") == "revoked" and grant.get("provision") is None,
+                        "Retired invitation restored")
+            else:
+                require(grant.get("removed_at" if kind == "reviewer" else "revoked_at"),
+                        "Retired grant restored")
+
+
 def validate_streams(state, streams):
     projects = set(indexed(state, "project"))
     cursors = indexed(state, "audit_cursor", "project_id")
     require(projects and projects == set(cursors) == set(streams), "Incomplete project coverage")
+    validate_reviews(state, streams)
     # These witnessed actions have unambiguous permanent targets.
     rules = {
         "revoke": ("project_invite", "state"),
@@ -250,8 +286,11 @@ def restore(execute, state, streams, *, exercise=False):
     empty = " OR ".join(f"EXISTS (SELECT FROM {table})" for table in tables)
     query.append(f"""DO $$ BEGIN IF {empty} OR ({SCHEMA}) IS DISTINCT FROM
         ARRAY[{','.join(repr(t) for t in sorted(tables))}]::text[] THEN
-        RAISE EXCEPTION 'Need empty v11 target'; END IF; END $$;
+        RAISE EXCEPTION 'Need empty v12 target'; END IF; END $$;
         ALTER TABLE administration_event DISABLE TRIGGER project_audit;""")
+    guarded = ("project_invite", "config_grant", "change_reviewer", "config_release", "schema_pipeline", "agent_job")
+    for table in guarded:
+        query.append(f"ALTER TABLE {table} DISABLE TRIGGER review_guard;")
     for table in TABLES:
         if not state[table]:
             continue
@@ -262,6 +301,8 @@ def restore(execute, state, streams, *, exercise=False):
             col = IDENTITIES[table]
             start = max(int(row[col]) for row in rows(state, table)) + 1
             query.append(f"ALTER TABLE {table} ALTER COLUMN {col} RESTART WITH {start};")
+    for table in guarded:
+        query.append(f"ALTER TABLE {table} ENABLE TRIGGER review_guard;")
     query.append("ALTER TABLE administration_event ENABLE TRIGGER project_audit;")
     # Verify the complete round trip, including audit_feed rebuilt from source
     # evidence, inside the transaction. An exception aborts the entire restore.

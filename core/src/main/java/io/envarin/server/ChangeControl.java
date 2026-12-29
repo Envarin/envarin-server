@@ -89,7 +89,7 @@ class ChangeControl {
                     JOIN project_environment e ON e.id=i.environment_id JOIN project p ON p.id=e.project_id
                     JOIN membership m ON m.id=i.recipient JOIN member_device d ON d.id=i.device
                     WHERE p.id=? AND e.owner_device=? AND r.removed_at IS NULL
-                      AND i.issuer=? AND i.subject::text<>? AND i.state='active' AND i.expires_at>clock_timestamp()
+                      AND i.issuer=? AND i.subject::text<>? AND i.state='active' AND invite_allowed(i) AND i.expires_at>clock_timestamp()
                       AND m.suspended_at IS NULL AND m.expires_at>clock_timestamp() AND d.revoked_at IS NULL
                       AND NOT EXISTS (SELECT 1 FROM organization o WHERE o.id=m.organization_id AND o.suspended_at IS NOT NULL)
                       AND NOT EXISTS (SELECT 1 FROM project_invite writer

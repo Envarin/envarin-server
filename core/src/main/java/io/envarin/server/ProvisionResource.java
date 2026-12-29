@@ -94,7 +94,7 @@ public class ProvisionResource {
                     i.provision::text AS provision,e.seed::text AS seed,e.owner_device,o.membership_id AS owner
                 FROM project_invite i JOIN project_environment e ON e.id=i.environment_id
                 JOIN project p ON p.id=e.project_id JOIN organization_owner o ON o.organization_id=p.organization_id
-                WHERE i.id=? AND i.expires_at>clock_timestamp() AND i.state<>'revoked' AND p.archived_at IS NULL
+                WHERE i.id=? AND i.expires_at>clock_timestamp() AND i.state<>'revoked' AND invite_allowed(i) AND p.archived_at IS NULL
                 FOR UPDATE OF i FOR SHARE OF p
                 """,id);
     }

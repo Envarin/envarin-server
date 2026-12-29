@@ -341,7 +341,49 @@ Future<void> agentTest(
     !(await owner.run(reports))['ready'],
     'Local minimum blocks a signed downgrade',
   );
+  await owner.run('review-schedule $env service mandatory 1 0 $binding');
+  await Future<void>.delayed(const Duration(milliseconds: 1100));
+  await owner.run('review-sweep $env');
+  final principal = (await owner.run('access-reviews $env') as List)
+      .singleWhere(
+        (r) =>
+            r['category'] == 'service' &&
+            r['status'] == 'escalated' &&
+            (r['snapshot']['bindings'] as List).any(
+              (b) => b['kind'] == 'agent' && b['id'] == binding,
+            ),
+      );
+  final probe = await Workload.login(
+    Uri.parse(config['issuer']),
+    Uri.parse(config['api']),
+    client,
+    config['agent_secret'],
+  );
+  final job = '/v1/agents/sets/$set/$binding';
+  try {
+    await probe.request(
+      'GET',
+      job,
+    ); // A mandatory escalation still permits retrieval.
+    await owner.run(
+      "recertify $env service ${principal['target']} suspend ${principal['stamp']} $binding",
+    );
+    await deny(probe.request('GET', job));
+    final suspended = (await owner.run('access-reviews $env') as List)
+        .singleWhere(
+          (r) =>
+              r['target'] == principal['target'] && r['status'] == 'suspended',
+        );
+    await owner.run(
+      "recertify $env service ${principal['target']} reinstate ${suspended['stamp']} $binding",
+    );
+    await deny(probe.request('GET', job));
+  } finally {
+    probe.close();
+  }
+  await run(1, mode: 'validate');
   await owner.run('agent-remove $set 12 $binding');
+  await audit.observe(0);
   await owner.run('witness-revoke $project ${audit.reader}');
   await audit.observe(1);
 }

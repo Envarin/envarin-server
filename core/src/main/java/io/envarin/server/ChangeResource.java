@@ -70,7 +70,7 @@ public class ChangeResource {
         var reviewers=db.rows("""
                 SELECT r.invitation,i.recipient,i.device,i.state,i.expires_at::text AS expires
                 FROM change_reviewer r JOIN project_invite i ON i.id=r.invitation
-                WHERE i.environment_id=? AND r.removed_at IS NULL
+                WHERE i.environment_id=? AND r.removed_at IS NULL AND invite_allowed(i)
                 """,env);
         return reply(Map.of("baseline","immediate","reviewers",reviewers,"policies",
                 control.policies(project).stream().filter(p->env.equals(p.get("environment_id"))).toList()));

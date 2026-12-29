@@ -91,7 +91,7 @@ public class SchemaPipelineResource {
         var set = sets.owned(setId, db.actor(selected));
         return reply(db.rows("""
                 SELECT g.id,g.environment_id,g.client_id,g.subject,g.revision,g.expires_at::text AS expires,j.id AS binding,
-                    g.revision=? AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AS current
+                    g.revision=? AND g.revoked_at IS NULL AND pipeline_allowed(g) AND g.expires_at>clock_timestamp() AS current
                 FROM schema_pipeline g LEFT JOIN agent_job j ON g.authority=j.receipt
                 WHERE g.set_id=? ORDER BY g.created_at DESC LIMIT 100
                 """,set.revision(),setId));
@@ -111,7 +111,7 @@ public class SchemaPipelineResource {
                 JOIN membership m ON m.id=a.membership_id
                 JOIN member_device d ON d.id=s.holder AND d.membership_id=m.id
                 WHERE g.set_id=? AND g.environment_id=? AND g.issuer=? AND g.subject::text=? AND g.client_id=?
-                  AND g.revision=s.head AND g.expires_at>clock_timestamp() AND g.revoked_at IS NULL
+                  AND g.revision=s.head AND g.expires_at>clock_timestamp() AND g.revoked_at IS NULL AND pipeline_allowed(g)
                   AND m.suspended_at IS NULL AND m.expires_at>clock_timestamp() AND d.revoked_at IS NULL
                   AND o.suspended_at IS NULL AND p.archived_at IS NULL
                 FOR SHARE OF s,g,p,m,o,d
@@ -168,7 +168,7 @@ public class SchemaPipelineResource {
         var set = sets.owned(setId,db.actor(selected));
         return reply(db.rows("""
                 SELECT b.id,b.build,b.receipt,b.received_at::text AS received,g.revision,g.environment_id,g.client_id,
-                    g.revision=? AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AS current
+                    g.revision=? AND g.revoked_at IS NULL AND pipeline_allowed(g) AND g.expires_at>clock_timestamp() AS current
                 FROM schema_submission b JOIN schema_pipeline g ON g.id=b.pipeline_id
                 WHERE g.set_id=? ORDER BY b.received_at DESC LIMIT 100
                 """,set.revision(),setId));
@@ -184,7 +184,7 @@ public class SchemaPipelineResource {
                 FROM schema_submission b JOIN schema_pipeline g ON g.id=b.pipeline_id
                 LEFT JOIN agent_job j ON g.authority=j.receipt
                 JOIN member_device d ON d.id=?
-                WHERE b.id=? AND g.set_id=? AND g.revision=? AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
+                WHERE b.id=? AND g.set_id=? AND g.revision=? AND g.revoked_at IS NULL AND pipeline_allowed(g) AND g.expires_at>clock_timestamp()
                 """,actor.device(),id,setId,set.revision());
         db.event(actor,"schema-inspected",id);
         return reply(Map.of("grant",material(row),"packet",JSON.readTree((String)row.get("candidate")),

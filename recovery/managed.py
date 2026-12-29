@@ -26,8 +26,9 @@ def catalog(state, receipts):
 
 
 def continuity(old, new):
+    require(set(old["hashes"]) == set(new["hashes"]), "Schema changed. Start a new backup chain")
     require(set(old["denials"]) <= set(new["denials"]), "Revocation rollback")
-    for table in ("audit_control", "config_revision", "change_policy"):
+    for table in ("audit_control", "config_revision", "change_policy", "access_review"):
         require(set(old["hashes"][table]) <= set(new["hashes"][table]), "Immutable history lost")
     positions = {(r["project_id"], r["ordinal"]): r for r in new["positions"]}
     expired = set()
