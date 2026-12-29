@@ -195,6 +195,38 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "username": "lab-owner",
+      "email": "owner@example.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Demo",
+      "lastName": "Owner",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${LAB_OWNER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "username": "lab-partner",
+      "email": "partner@example.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Demo",
+      "lastName": "Partner",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${LAB_PARTNER_PASSWORD}",
+          "temporary": false
+        }
+      ]
     }
   ]
 }

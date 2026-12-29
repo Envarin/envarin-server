@@ -25,7 +25,7 @@ class LoginForm(HTMLParser):
             self.action = dict(attrs)["action"]
 
 
-def authorize(issuer, link, password):
+def authorize(issuer, link, password, username="lab-member"):
     """Submit only the temporary Keycloak realm's login form, like a browser."""
     if not link.startswith(issuer + "/protocol/openid-connect/auth?"):
         raise ValueError("Unexpected authorization endpoint")
@@ -55,7 +55,7 @@ def authorize(issuer, link, password):
             raise
     else:
         raise ValueError("Unexpected callback state accepted")
-    form_data = parse.urlencode({"username": "lab-member", "password": password}).encode()
+    form_data = parse.urlencode({"username": username, "password": password}).encode()
     origin = issuer.split('/realms/')[0]
     login = request.Request(form.action, form_data, {"Origin": origin, "Referer": link})
     try:

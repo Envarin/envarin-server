@@ -2,7 +2,7 @@
 
 This Java 21 proof of concept delivers a signed, encrypted test bundle from a publisher to a deployment account. Keycloak authenticates machines and interactive CLI users. One user can explicitly switch between a direct relationship and an organization membership. Quarkus checks the selected relationship and current PostgreSQL grants. The receiving Rust client verifies and decrypts locally.
 
-**Synthetic data only.** The server accepts one fixed lab profile. The API has no general-purpose secret ingestion, user administration or recovery endpoint.
+**Synthetic data only.** The server accepts fixed experimental profiles. The project workflow uses a synthetic value to provision a recipient device. The owner can then share encrypted configuration sets with that device. Recovery for these sets is outside the experiment.
 
 ## Run locally
 
@@ -13,13 +13,19 @@ Use a JDK 21, Python 3.12 and Docker with Compose v2 on macOS or Linux. The Mave
 python3 examples/lab/run.py
 ```
 
-For a fresh encrypted exchange and an automated Keycloak sign-in test, install Dart and Rustup. Use a matching [client checkout](https://github.com/Envarin/envarin) containing `scripts/connect.sh` and the member-v1 vault support.
+For a fresh encrypted exchange, an automated Keycloak sign-in test and the three-account provisioning workflow, install Dart and Rustup. Use a matching [client checkout](https://github.com/Envarin/envarin) containing `scripts/connect.sh` and member-v1, project-v1 and config-v1 vault support.
 
 ```sh
 python3 examples/lab/run.py --client ../envarin
 ```
 
-To try the browser and CLI yourself, run the following command on a private terminal. It displays credentials for a temporary lab user and two disposable vaults. See the [interactive walkthrough](examples/lab/README.md).
+To run the [three-account administration walkthrough](examples/lab/administration.md), use a private terminal and separate client sessions. This starts an empty application database. The user, partner administrator and customer owner create their relationships and projects through the API.
+
+```sh
+python3 examples/lab/run.py --client ../envarin --workspace
+```
+
+For the preconfigured identity-switching demonstration, run the following command on a private terminal. It displays credentials for a temporary lab user and two disposable vaults. See the [interactive walkthrough](examples/lab/README.md).
 
 ```sh
 python3 examples/lab/run.py --client ../envarin --interactive
@@ -30,6 +36,12 @@ The [runner](examples/lab/run.py) starts PostgreSQL 17 and Keycloak in an isolat
 The first test uses the frozen public exchange. It checks missing and invalid tokens, wrong audience, missing scope, relationship and route isolation, pin mismatch, malformed and oversized inputs, concurrent publication, a byte-exact read after a Quarkus restart and grant expiry and revocation with existing tokens. A warning about the deliberately incorrect audience is expected.
 
 The optional [Dart driver](examples/lab/exchange.dart) creates two in-memory peers in one process. It passes their public pins directly to the trusted provisioning harness. The two service accounts obtain independent tokens and exercise the real HTTP API. The receiver uses the original source pin and receipt held outside the API to verify the response. A successful run reports local decryption of revision 2.
+
+## Configuration sets
+
+Follow the [configuration walkthrough](examples/lab/configuration.md) after provisioning a device. The [sets API](core/src/main/java/io/envarin/server/ConfigResource.java) checks the selected relationship and active device for each request. The [packet verifier](core/src/main/java/io/envarin/server/ConfigPacket.java) checks both signatures before storing data. [Flyway V4](migrations/V4__configuration_sets.sql) adds encrypted revisions, scoped grants and proposed replacements. The lab runtime role can append revisions and update the set head, grant revocation and proposal status.
+
+A fresh share is required after each revision. The server sees rights, proposal kind, timing, sizes and routing metadata. The owner client resolves configuration inheritance and validates proposed entry changes locally. The automated lab exercises the full workflow and checks configuration and event rows for synthetic plaintext markers.
 
 ## Delivery API
 
@@ -68,8 +80,8 @@ See [application.properties](core/src/main/resources/application.properties) for
 | `QUARKUS_FLYWAY_MIGRATE_AT_START` | Set to `false` for the request process after migration |
 | `QUARKUS_HTTP_PORT` | HTTP port on loopback, default 8080 |
 
-The example uses [Keycloak realm import with environment placeholders](https://www.keycloak.org/server/importExport) and [Flyway](https://quarkus.io/guides/flyway). The trusted harness provisions slots and grants directly through SQL. The runtime role can read policy, insert and read deliveries and append events. A constrained marker column permits PostgreSQL row locking without permission to change grant fields. The application does not need Keycloak administrator credentials.
+The example uses [Keycloak realm import with environment placeholders](https://www.keycloak.org/server/importExport) and [Flyway](https://quarkus.io/guides/flyway). The baseline regression fixtures provision slots and grants directly through SQL. The [administration workflow](examples/lab/administration.md) uses authenticated API operations. The runtime role can read policy, insert and read deliveries and append events. A constrained marker column permits PostgreSQL row locking without permission to change grant fields. The application does not need Keycloak administrator credentials.
 
 The server sees public keys, signatures, test scope labels, relationship and service identifiers, timing, sizes and ciphertext. Operational events contain the selected route, actor, action and outcome. They cover processed grant decisions. Authentication failures and requests rejected before the resource method are outside that table. There is no external audit witness. A database administrator can still alter history.
 
-This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Organization administration, delegated approval, hardware attestation, production TLS, operator-resistant audit evidence and independent security review remain open.
+This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Delegated approval, hardware attestation, production TLS, operator-resistant audit evidence and independent security review remain open.

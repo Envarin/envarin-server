@@ -13,6 +13,7 @@ import sys
 import time
 
 import membership
+import administration
 from urllib import error, parse, request
 from uuid import uuid4
 
@@ -22,7 +23,7 @@ PROJECT, ENVIRONMENT, SLOT, WRITER, READER = [str(uuid4()) for _ in range(5)]
 SOURCE = "e+53hpD++K53C+LOZysh0IBBT065zxLrH9Z1oD0j/vY="
 TARGET = "J7mKLVIaj9KhJKHbmtKHYKzlO5ix33Irl+qehRmw7qU="
 SECRETS = {name: secrets.token_urlsafe(32) for name in
-           ("LAB_DB_PASSWORD", "LAB_MEMBER_PASSWORD", "LAB_PUBLISHER_SECRET", "LAB_DEPLOYER_SECRET", "LAB_OTHER_SECRET")}
+           ("LAB_OWNER_PASSWORD","LAB_PARTNER_PASSWORD","LAB_DB_PASSWORD", "LAB_MEMBER_PASSWORD", "LAB_PUBLISHER_SECRET", "LAB_DEPLOYER_SECRET", "LAB_OTHER_SECRET")}
 LAB = "envarin-" + secrets.token_hex(6)
 HTTP = request.build_opener(request.ProxyHandler({}))
 
@@ -172,7 +173,7 @@ def fresh(client, issuer, url):
                 peer.kill()
 
 
-def run(client, interactive):
+def run(client, interactive, workspace=False):
     server = None
     try:
         compose("up", "-d", "--wait", "--wait-timeout", "120")
@@ -205,7 +206,20 @@ def run(client, interactive):
                GRANT INSERT ON delivery, delivery_event TO delivery_api;
                GRANT SELECT, UPDATE(lock_marker) ON membership, organization TO delivery_api;
                GRANT SELECT, INSERT, UPDATE, DELETE ON selection_challenge, selected_identity TO delivery_api;
-               GRANT SELECT, INSERT, UPDATE(revoked_at) ON member_device TO delivery_api;""")
+               GRANT SELECT, INSERT, UPDATE(revoked_at) ON member_device TO delivery_api;
+               GRANT INSERT ON membership, organization, administration_event TO delivery_api;
+               GRANT UPDATE(suspended_at) ON membership TO delivery_api;
+               GRANT SELECT, INSERT ON organization_owner, organization_invite, project,
+                   project_environment, project_invite TO delivery_api;
+               GRANT UPDATE(archived_at) ON project TO delivery_api;
+               GRANT UPDATE(seed) ON project_environment TO delivery_api;
+               GRANT UPDATE(accepted_by,revoked_at) ON organization_invite TO delivery_api;
+               GRANT UPDATE(recipient,device,state,verification,approval,provision,acknowledgment)
+                   ON project_invite TO delivery_api;
+               GRANT SELECT, INSERT ON config_set, config_revision, config_grant, config_proposal TO delivery_api;
+               GRANT UPDATE(head,digest) ON config_set TO delivery_api;
+               GRANT UPDATE(revoked_at) ON config_grant TO delivery_api;
+               GRANT UPDATE(state) ON config_proposal TO delivery_api;""")
         if sql("""SELECT has_table_privilege('delivery_api', 'delivery', 'UPDATE,DELETE')
                   OR has_table_privilege('delivery_api', 'delivery_event', 'UPDATE,DELETE')
                   OR has_column_privilege('delivery_api', 'delivery_grant', 'action', 'UPDATE')
@@ -216,10 +230,15 @@ def run(client, interactive):
         settings.pop("QUARKUS_FLYWAY_PASSWORD")
         settings["QUARKUS_FLYWAY_MIGRATE_AT_START"] = "false"
         restart()
+        if workspace:
+            administration.workspace(client,issuer,url.split("/v1/")[0],SECRETS)
+            return
         boundaries(issuer, url, restart)
         if client:
             fresh(client, issuer, url)
             membership.test(client, issuer, url, SLOT, SECRETS["LAB_MEMBER_PASSWORD"], sql, restart, interactive)
+            if not interactive:
+                administration.test(client,issuer,url.split("/v1/")[0],SECRETS,restart,sql)
     finally:
         try:
             stop(server)
@@ -241,7 +260,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--client", type=Path, help="Path to the public Envarin client checkout")
     parser.add_argument("--interactive", action="store_true", help="Also open the real browser and CLI on a terminal")
+    parser.add_argument("--workspace", action="store_true", help="Run an empty multi-account lab for separate CLI terminals")
     args = parser.parse_args()
-    if args.interactive and not (args.client and sys.stdin.isatty() and sys.stdout.isatty()):
-        parser.error("--interactive requires --client and a terminal")
-    run(args.client.resolve() if args.client else None, args.interactive)
+    if (args.interactive or args.workspace) and not (args.client and sys.stdin.isatty() and sys.stdout.isatty()):
+        parser.error("Interactive labs require --client and a terminal")
+    run(args.client.resolve() if args.client else None, args.interactive, args.workspace)

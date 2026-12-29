@@ -51,7 +51,7 @@ record MemberProof(String fingerprint, String classicalPin, String pqPin, String
         }
     }
 
-    private static void verify(JsonNode key, JsonNode signatures, byte[] message) {
+    static void verify(JsonNode key, JsonNode signatures, byte[] message) {
         require(signatures.isObject() && signatures.size() == 2);
         var classical = new Ed25519Signer();
         classical.init(false, new Ed25519PublicKeyParameters(binary(key.path("ed25519"), 32)));

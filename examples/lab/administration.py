@@ -1,0 +1,77 @@
+"""Provision a temporary three-account test entirely through public client operations."""
+import json
+import os
+from pathlib import Path
+import select
+import secrets
+import subprocess as sp
+import tempfile
+
+import membership
+
+HERE = Path(__file__).resolve().parent
+ROLES = ("owner", "partner", "member")
+
+
+def workspace(client, issuer, api, passwords):
+    print("Private lab terminal only. Keep the temporary credentials out of logs.")
+    print("In each client terminal, from", client)
+    print("./scripts/connect.sh", issuer, api)
+    for role in ROLES:
+        print("lab-" + role, passwords["LAB_" + role.upper() + "_PASSWORD"])
+    input("Press Return here to destroy the disposable lab. ")
+
+
+def test(client, issuer, api, passwords, restart, sql):
+    binary = client / "target/release/envarin-device"
+    with tempfile.TemporaryDirectory() as temp:
+        identities = {}
+        for role in (*ROLES, "personal"):
+            root, unlock = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+            directory = str(Path(temp) / role)
+            membership.vault(binary, directory, root, unlock)
+            identities[role] = dict(directory=directory, root=root, unlock=unlock)
+            if role == "member":
+                second = secrets.token_urlsafe(24)
+                cmd = [binary, "vault", "member", "add", directory, "second"]
+                result = sp.run(cmd, input=root+"\n"+second+'\n{"op":"info"}\n',
+                                text=True, stdout=sp.PIPE, check=True, timeout=15)
+                if "ok" not in json.loads(result.stdout):
+                    raise RuntimeError("Unable to register second test device")
+                identities[role]["second"] = second
+        cmd = ["dart", f"--packages={client}/apps/cli/.dart_tool/package_config.json", HERE / "administration.dart"]
+        with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, text=True,
+                      env={**os.environ, "ENVARIN_POC_DEVICE": str(binary)}) as peer:
+            try:
+                peer.stdin.write(json.dumps(dict(issuer=issuer, api=api, identities=identities)) + "\n")
+                peer.stdin.flush()
+                while True:
+                    if not select.select([peer.stdout], [], [], 55)[0]:
+                        raise RuntimeError("Administration scenario timed out")
+                    message = peer.stdout.readline().strip()
+                    if message == "check-storage":
+                        for table in ("config_set", "config_revision", "config_grant", "config_proposal", "administration_event"):
+                            counts = sql(f"""SELECT count(*), count(*) FILTER (WHERE row_to_json(t)::text ~
+                                'EnvLabPrivateTitle|LAB_QUEUE_HOST|LAB_QUEUE_SECRET|sampleBaseHost|sampleBaseSecret|sampleOnlyProposed')
+                                FROM {table} t""")
+                            total, leaked = counts.split("|")
+                            if int(total) == 0 or int(leaked) != 0:
+                                raise RuntimeError(f"Unexpected storage result for {table}")
+                        print("PASS  No fixture titles, entry names or values in configuration or event rows")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message == "restart":
+                        restart()
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message.startswith("PASS") and peer.wait(timeout=10) == 0:
+                        print(message)
+                        return
+                    else:
+                        role, _, url = message.partition(" ")
+                        if role not in ROLES:
+                            raise RuntimeError("Unexpected administration test result")
+                        membership.authorize(issuer, url, passwords["LAB_" + role.upper() + "_PASSWORD"], "lab-" + role)
+            finally:
+                if peer.poll() is None:
+                    peer.kill()

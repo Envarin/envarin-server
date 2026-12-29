@@ -1,0 +1,213 @@
+package io.envarin.server;
+
+import io.quarkus.security.Authenticated;
+import jakarta.enterprise.context.RequestScoped;
+import jakarta.inject.Inject;
+import jakarta.transaction.Transactional;
+import jakarta.ws.rs.*;
+import org.eclipse.microprofile.jwt.JsonWebToken;
+
+import java.sql.SQLException;
+import java.util.*;
+
+import static io.envarin.server.AdminDb.*;
+import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
+
+@Path("/v1/admin")
+@Authenticated
+@Produces(APPLICATION_JSON)
+@RequestScoped
+@Transactional(rollbackOn=SQLException.class)
+public class AdminResource {
+    @Inject AdminDb db;
+    @Inject MemberAccess access;
+    @Inject JsonWebToken token;
+    @HeaderParam("X-Envarin-Relationship") List<String> selected;
+
+    public record NewIdentity(String name, String rootPin) {}
+    public record Invite(String subject, UUID organization) {}
+    public record Label(String name) {}
+
+    private UUID account() {
+        if (!access.interactive()) throw new ForbiddenException();
+        return id(token.getSubject());
+    }
+
+    @GET @Path("account")
+    public Object who() {
+        return Map.of("subject",account(),"issuer",token.getIssuer());
+    }
+
+    private UUID register(NewIdentity input, UUID organization) throws SQLException {
+        account();
+        if (input==null || input.rootPin()==null || !input.rootPin().matches("[A-Za-z0-9+/]{43}=")
+                || !Base64.getEncoder().encodeToString(Base64.getDecoder().decode(input.rootPin())).equals(input.rootPin()))
+            throw new BadRequestException();
+        UUID membership=UUID.randomUUID();
+        db.update("""
+                INSERT INTO membership(id,issuer,subject,organization_id,display_name,root_pin,expires_at)
+                VALUES (?,?,?,?,?,?,now()+interval '30 days') ON CONFLICT DO NOTHING
+                """,membership,token.getIssuer(),token.getSubject(),organization,name(input.name()),input.rootPin());
+        db.event(null,"register",membership);
+        return membership;
+    }
+
+    @POST @Path("personal") @Consumes(APPLICATION_JSON)
+    public Object personal(NewIdentity input) throws SQLException {
+        return Map.of("membership",register(input,null));
+    }
+
+    @POST @Path("organizations") @Consumes(APPLICATION_JSON)
+    public Object create(NewIdentity input) throws SQLException {
+        account();
+        if (input==null) throw new BadRequestException();
+        UUID org=UUID.randomUUID();
+        db.update("INSERT INTO organization(id,display_name) VALUES (?,?)",org,name(input.name()));
+        UUID membership=register(input,org);
+        db.update("INSERT INTO organization_owner VALUES (?,?)",org,membership);
+        db.event(null,"create-organization",org);
+        return Map.of("organization",org,"membership",membership);
+    }
+
+    @GET @Path("organizations/{org}/members")
+    public Object members(@PathParam("org") UUID org) throws SQLException {
+        var actor=db.actor(selected);
+        db.owner(actor,org);
+        return db.rows("""
+                SELECT id,subject,display_name,suspended_at IS NOT NULL AS suspended
+                FROM membership WHERE organization_id=? ORDER BY display_name
+                """,org);
+    }
+
+    @DELETE @Path("organizations/{org}/members/{member}")
+    public void remove(@PathParam("org") UUID org,@PathParam("member") UUID member) throws SQLException {
+        var actor=db.actor(selected);
+        db.owner(actor,org);
+        if (actor.membership().equals(member)) throw new ForbiddenException();
+        db.update("UPDATE membership SET suspended_at=now() WHERE id=? AND organization_id=? AND suspended_at IS NULL",
+                member,org);
+        db.event(actor,"suspend-member",member);
+    }
+
+    @POST @Path("organizations/{org}/invitations") @Consumes(APPLICATION_JSON)
+    public Object inviteMember(@PathParam("org") UUID org,Invite input) throws SQLException {
+        var actor=db.actor(selected);
+        db.owner(actor,org);
+        if(input==null || input.organization()!=null || account().equals(id(input.subject()))) throw new BadRequestException();
+        UUID invitation=UUID.randomUUID();
+        db.update("INSERT INTO organization_invite(id,organization_id,issuer,subject) VALUES (?,?,?,?)",
+                invitation,org,token.getIssuer(),id(input.subject()));
+        db.event(actor,"invite-member",invitation);
+        return Map.of("id",invitation);
+    }
+
+    @GET @Path("joins")
+    public Object joins() throws SQLException {
+        return db.rows("""
+                SELECT i.id,o.id AS organization,o.display_name FROM organization_invite i
+                JOIN organization o ON o.id=i.organization_id WHERE i.issuer=? AND i.subject=?
+                AND i.expires_at>now() AND i.accepted_by IS NULL AND i.revoked_at IS NULL AND o.suspended_at IS NULL
+                """,token.getIssuer(),account());
+    }
+
+    @POST @Path("joins/{invitation}") @Consumes(APPLICATION_JSON)
+    public Object join(@PathParam("invitation") UUID invitation,NewIdentity input) throws SQLException {
+        UUID org=(UUID) db.one("""
+                SELECT i.organization_id FROM organization_invite i JOIN organization o ON o.id=i.organization_id
+                WHERE i.id=? AND i.issuer=? AND i.subject=? AND i.expires_at>clock_timestamp()
+                AND i.accepted_by IS NULL AND i.revoked_at IS NULL AND o.suspended_at IS NULL FOR UPDATE OF i
+                """,invitation,token.getIssuer(),account()).get("organization_id");
+        UUID membership=register(input,org);
+        db.update("UPDATE organization_invite SET accepted_by=? WHERE id=?",membership,invitation);
+        db.event(null,"join",invitation);
+        return Map.of("membership",membership,"organization",org);
+    }
+
+    @DELETE @Path("organizations/{org}/invitations/{invite}")
+    public void cancel(@PathParam("org") UUID org,@PathParam("invite") UUID invite) throws SQLException {
+        var actor=db.actor(selected);
+        db.owner(actor,org);
+        db.update("""
+                UPDATE organization_invite SET revoked_at=now() WHERE id=? AND organization_id=?
+                AND revoked_at IS NULL AND accepted_by IS NULL
+                """,invite,org);
+        db.event(actor,"cancel-join",invite);
+    }
+
+    @GET @Path("projects")
+    public Object projects() throws SQLException {
+        return db.rows("""
+                SELECT p.id,p.name,p.organization_id,p.archived_at IS NOT NULL AS archived
+                FROM project p JOIN organization_owner o USING(organization_id)
+                WHERE o.membership_id=? ORDER BY name
+                """,db.actor(selected).membership());
+    }
+
+    @POST @Path("organizations/{org}/projects") @Consumes(APPLICATION_JSON)
+    public Object createProject(@PathParam("org") UUID org,Label label) throws SQLException {
+        var actor=db.actor(selected);
+        db.owner(actor,org);
+        if (label==null) throw new BadRequestException();
+        UUID project=UUID.randomUUID();
+        db.update("INSERT INTO project(id,organization_id,name) VALUES (?,?,?)",project,org,name(label.name()));
+        db.event(actor,"create-project",project);
+        return Map.of("id",project);
+    }
+
+    private Actor project(UUID project) throws SQLException {
+        var actor=db.actor(selected);
+        db.one("""
+                SELECT p.id FROM project p JOIN organization_owner o USING(organization_id)
+                WHERE p.id=? AND o.membership_id=? AND p.archived_at IS NULL FOR SHARE OF p
+                """,project,actor.membership());
+        return actor;
+    }
+
+    @DELETE @Path("projects/{project}")
+    public void archive(@PathParam("project") UUID project) throws SQLException {
+        var actor=db.actor(selected);
+        db.update("""
+                UPDATE project p SET archived_at=now() FROM organization_owner o
+                WHERE p.organization_id=o.organization_id AND p.id=? AND o.membership_id=? AND p.archived_at IS NULL
+                """,project,actor.membership());
+        db.event(actor,"archive-project",project);
+    }
+
+    @GET @Path("projects/{project}/environments")
+    public Object environments(@PathParam("project") UUID project) throws SQLException {
+        project(project);
+        return db.rows("SELECT id,name,seed IS NOT NULL AS initialized FROM project_environment WHERE project_id=?",project);
+    }
+
+    @POST @Path("projects/{project}/environments") @Consumes(APPLICATION_JSON)
+    public Object environment(@PathParam("project") UUID project,Label label) throws SQLException {
+        var actor=project(project);
+        if (label==null) throw new BadRequestException();
+        UUID environment=UUID.randomUUID();
+        db.update("""
+                INSERT INTO project_environment(id,project_id,name,owner_device) VALUES (?,?,?,?)
+                ON CONFLICT DO NOTHING
+                """,environment,project,name(label.name()),actor.device());
+        db.event(actor,"create-environment",environment);
+        return Map.of("id",environment);
+    }
+
+    @POST @Path("environments/{env}/invitations") @Consumes(APPLICATION_JSON)
+    public Object invite(@PathParam("env") UUID env,Invite input) throws SQLException {
+        var actor=db.actor(selected);
+        if (input==null || account().equals(id(input.subject()))) throw new BadRequestException();
+        db.one("""
+                SELECT e.id FROM project_environment e JOIN project p ON e.project_id=p.id
+                JOIN organization_owner o USING(organization_id)
+                WHERE e.id=? AND o.membership_id=? AND e.owner_device=? AND e.seed IS NOT NULL
+                  AND p.archived_at IS NULL FOR SHARE OF p
+                """,env,actor.membership(),actor.device());
+        if (input.organization()!=null) db.one("SELECT id FROM organization WHERE id=? AND suspended_at IS NULL",input.organization());
+        UUID invite=UUID.randomUUID();
+        db.update("""
+                INSERT INTO project_invite(id,environment_id,issuer,subject,organization_id) VALUES (?,?,?,?,?)
+                """,invite,env,token.getIssuer(),id(input.subject()),input.organization());
+        db.event(actor,"invite",invite);
+        return Map.of("id",invite);
+    }
+}
