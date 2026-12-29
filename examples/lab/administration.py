@@ -74,6 +74,7 @@ def test(client, issuer, api, passwords, restart, sql):
                 peer.stdin.write(json.dumps(dict(issuer=issuer, api=api, identities=identities,
                     python=sys.executable, authority=str(client / "integrations/rotation"),
                     rotation_adapter=str(HERE / "rotation_adapter.py"),
+                    managed_adapter=str(HERE / "managed_adapter.py"),
                     agent=str(agent), witness_secret=passwords["LAB_WITNESS_SECRET"], agent_secret=passwords["LAB_AGENT_SECRET"],
                     schema=passwords["LAB_SCHEMA_SECRET"], deployer=passwords["LAB_DEPLOYER_SECRET"], publisher=passwords["LAB_PUBLISHER_SECRET"],
                     cli=str(client / "apps/cli/bin/envarin.dart"))) + "\n")
@@ -144,6 +145,21 @@ def test(client, issuer, api, passwords, restart, sql):
                                 sql("SELECT count(*) FROM secret_rotation WHERE packet::text LIKE '%ROTATION_FIXTURE%'") != "0":
                             raise RuntimeError("Unexpected rotation history")
                         print("PASS  External key overlap, live consumers, quorum, signed rollout checks, lost ACK and revocation verification")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message == "check-agent-rotation":
+                        # A waiting or expedited assignment can checkpoint the same
+                        # verified generation more than once. Count distinct Agent cycles.
+                        cycles = sql("""SELECT count(DISTINCT r.packet->'context'->>8)
+                            FROM secret_rotation r
+                            WHERE r.packet->'context'->>7='verified'
+                              AND EXISTS (SELECT 1 FROM agent_job j WHERE j.id=r.binding
+                                          AND j.packet->'context'->>13='rotate')""")
+                        if cycles != "2":
+                            raise RuntimeError(f"Expected scheduled and emergency cycles, saw {cycles}")
+                        if sql("SELECT count(*) FROM secret_rotation WHERE packet::text LIKE '%MANAGED_FIXTURE%'") != "0":
+                            raise RuntimeError("Unexpected plaintext in rotation journal")
+                        print("PASS  Governed Agent rotation, overdue schedule, lost reply, two managed instances, incident replay and withdrawal")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
                     elif message == "check-retirements":

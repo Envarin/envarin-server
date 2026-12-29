@@ -15,7 +15,7 @@ import java.util.*;
 
 import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 
-/** Customer-operated validation only. A service login cannot select the owner,
+/** Customer-operated validation, CI renewal and provider rotation. A service login cannot select the owner,
  * change the pipeline recipient or authorize a different configuration. */
 @Path("/v1/agents/sets/{set}")
 @Authenticated
@@ -80,7 +80,7 @@ public class AgentResource {
             db.one("SELECT id FROM project_environment WHERE id=? AND project_id=? AND owner_device=?",
                     AdminDb.id(c.get(3)),project,device);
             if (machine.isNull()) {
-                allow(c.get(13).equals("validate") && c.subList(5,8).equals(List.of("-","-","-")));
+                allow(Set.of("validate","rotate").contains(c.get(13)) && c.subList(5,8).equals(List.of("-","-","-")));
             } else {
                 allow(c.get(13).equals("refresh") && MemberProof.contactPin(machine).equals(c.get(5))
                         && !c.get(5).equals(c.get(10)) && !c.get(5).equals(owner)
@@ -120,6 +120,60 @@ public class AgentResource {
         for (var field : List.of("agent","machine","packet"))
             job.set(field,JSON.readTree(Objects.toString(row.get(field),"null")));
         return job;
+    }
+
+    // The Agent uses its assignment UUID as a journal slot. It can never
+    // choose another slot, sign an owner edit or post a validation result.
+    private JsonNode rotationHead(UUID id, Map<String,Object> row) throws Exception {
+        var input = JSON.readTree((String)row.get("packet")).path("context");
+        allow("rotate".equals(input.path(13).textValue()));
+        var rows = db.rows("""
+                SELECT packet::text,receipt FROM secret_rotation
+                WHERE environment_id=? AND set_id=? AND binding=? ORDER BY ordinal DESC LIMIT 1
+                """,AdminDb.id(input.get(3).textValue()),setId,id);
+        var head = JSON.createObjectNode();
+        if (!rows.isEmpty()) {
+            head.put("receipt",(String)rows.getFirst().get("receipt"));
+            head.set("packet",JSON.readTree((String)rows.getFirst().get("packet")));
+        }
+        return head;
+    }
+
+    @GET @Path("{id}/rotation")
+    public Response rotation(@PathParam("id") UUID id) throws Exception {
+        var row = live(id);
+        return reply(Map.of("input",row.get("receipt"),"head",rotationHead(id,row)));
+    }
+
+    static boolean rotationStep(String from, String to, boolean sameCycle) {
+        return switch (from) {
+            case "initial" -> to.equals("scheduled") && !sameCycle;
+            case "scheduled", "verified" -> sameCycle ? to.equals(from) : to.equals("preparing");
+            case "preparing" -> sameCycle && Set.of("preparing","deploying").contains(to);
+            case "deploying" -> sameCycle && Set.of("deploying","retiring").contains(to);
+            case "retiring" -> sameCycle && Set.of("retiring","verified").contains(to);
+            default -> false;
+        };
+    }
+
+    @POST @Path("{id}/rotation") @Consumes(APPLICATION_JSON)
+    public Response checkpoint(@PathParam("id") UUID id, byte[] raw) throws Exception {
+        var row = live(id);
+        var head = rotationHead(id,row);
+        var input = JSON.readTree((String)row.get("packet")).path("context");
+        var key = JSON.readTree((String)row.get("agent")).get("signing");
+        var packet = ConfigPacket.verify(raw,"agent-rotation",10,key);
+        var c = packet.context();
+        allow(c.subList(0,5).equals(List.of(input.get(0).textValue(),setId.toString(),
+                input.get(3).textValue(),input.get(10).textValue(),id.toString()))
+                && c.get(9).equals(row.get("receipt")));
+        AdminDb.id(c.get(8));
+        if (!c.get(5).matches("[1-9][0-9]{0,9}")) throw new BadRequestException();
+        var last = head.path("packet").path("context");
+        if (!rotationStep(last.path(7).asText("initial"),c.get(7),c.get(8).equals(last.path(8).asText()))
+                || !Boolean.TRUE.equals(db.one("SELECT rotation_append(?::jsonb,?) AS ok",
+                        packet.json(),packet.digest()).get("ok"))) throw new ClientErrorException(409);
+        return reply(Map.of("receipt",packet.digest()));
     }
 
     @GET @Path("{id}/history/{revision}")
@@ -175,6 +229,7 @@ public class AgentResource {
         if (!data.isObject() || data.size()!=2 || !data.has("grant")) throw new BadRequestException();
         var key = JSON.readTree((String)row.get("agent")).get("signing");
         var input = JSON.readTree((String)row.get("packet")).get("context");
+        allow(!"rotate".equals(input.path(13).textValue()));
         var result = ConfigPacket.verify(JSON.writeValueAsBytes(data.path("result")),"agent-result",5,key);
         var r = result.context();
         allow(r.get(0).equals(id.toString()) && r.get(1).equals(input.get(9).textValue()) && r.get(2).equals(row.get("receipt")));

@@ -25,3 +25,11 @@ Keep table writes restricted to the migration owner and the append function. Qua
 The preparing and retiring requests commit to the complete current graph and their routing checks. The provider is external to this transaction. A successful retirement checkpoint means the owner has permission to attempt retirement. Only the subsequent verified checkpoint records successful provider verification. The server verifies the signed owner assertion and cannot independently verify the external authority.
 
 These records are permanent controls in the witnessed project stream. Start a new [V13 backup chain](../../recovery/README.md). Back up the provider, deployment inventory, policy and workload keys separately. Before resuming a restored coordinator, reconcile both credential versions at the external authority.
+
+## Customer-operated rotation Agent
+
+The [Agent scenario](agent_rotation.dart) delegates one provider-backed entry through an approved configuration change. It rejects a modified policy and a corrupt local receipt, recovers from a lost retirement response across processes, checks two simulated instances, exercises a second emergency cycle and tests replay and withdrawal. The [fixture](managed_adapter.py) backdates a disposable credential and drops one reply. Run only with synthetic data.
+
+The matching client guide is `protocol/agent-rotation.md`. This mode authorizes the Agent to coordinate provider-managed versions. It cannot alter owner revisions, post a validator result or issue CI grants. Enrollment issues a signed encrypted mandate with no environment projection.
+
+GET and POST on `/v1/agents/sets/{set}/{id}/rotation` use the live Agent service identity and the assignment UUID as the V13 journal slot. The Agent signs each packet under the separate `agent-rotation` purpose. The final context field identifies the exact current job receipt. The server checks signer, scope, transition and predecessor before appending to the witnessed stream. No new database permissions are needed. The server sees phase, opaque cycle and routing metadata. The provider and rollout adapters are trusted customer components. Server acceptance of a checkpoint does not independently establish workload health.
