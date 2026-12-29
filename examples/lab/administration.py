@@ -47,7 +47,7 @@ def workspace(client, issuer, api, passwords):
         input("Press Return here to destroy the disposable lab. ")
 
 
-def test(client, issuer, api, passwords, restart, sql):
+def test(client, issuer, api, passwords, restart, sql, lease=None):
     binary = client / "target/release/envarin-device"
     with tempfile.TemporaryDirectory() as temp:
         agent = Path(temp) / "envarin-agent"
@@ -71,7 +71,7 @@ def test(client, issuer, api, passwords, restart, sql):
         with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, text=True,
                       env={**os.environ, "ENVARIN_POC_DEVICE": str(binary)}) as peer:
             try:
-                peer.stdin.write(json.dumps(dict(issuer=issuer, api=api, identities=identities,
+                peer.stdin.write(json.dumps(dict(issuer=issuer, api=api, identities=identities, lease=lease.settings if lease else None,
                     python=sys.executable, authority=str(client / "integrations/rotation"),
                     rotation_adapter=str(HERE / "rotation_adapter.py"),
                     managed_adapter=str(HERE / "managed_adapter.py"),
@@ -161,6 +161,12 @@ def test(client, issuer, api, passwords, restart, sql):
                         if sql("SELECT count(*) FROM secret_rotation WHERE packet::text LIKE '%MANAGED_FIXTURE%'") != "0":
                             raise RuntimeError("Unexpected plaintext in rotation journal")
                         print("PASS  Governed Agent rotation, overdue schedule, lost reply, two managed instances, incident replay and withdrawal")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message == "check-lease" and lease:
+                        if lease.db.execute("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'v-%'").fetchone()[0]:
+                            raise RuntimeError("Unrevoked workload role")
+                        print("PASS  Projected login, signed release, Vault credential renewal, role removal and encrypted report")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
                     elif message == "check-retirements":

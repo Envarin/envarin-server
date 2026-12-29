@@ -4,6 +4,10 @@ This Java 21 proof of concept delivers a signed, encrypted test bundle from a pu
 
 **Synthetic data only.** The server accepts fixed experimental profiles. The project workflow uses a synthetic value to provision a recipient device. The owner can then share encrypted configuration sets with that device. Recovery for these sets is outside the experiment.
 
+## Workload identity
+
+Use the [federation guide](federation/README.md) to prepare scoped Keycloak clients for Kubernetes and GitHub Actions and test short-lived Vault database leases.
+
 ## Automated secret rotation
 
 The [rotation lab](examples/lab/rotation.md) covers external API keys, governed updates to linked sets, deployment checks, revocation verification and restart recovery.

@@ -1,0 +1,22 @@
+{
+  "audience": "https://login.example.invalid/realms/envarin",
+  "providers": [
+    {
+      "kind": "kubernetes",
+      "alias": "production-cluster",
+      "issuer": "https://cluster.example.invalid",
+      "jwks": "https://cluster.example.invalid/openid/v1/jwks",
+      "clients": {
+        "lab-agent": "system:serviceaccount:envarin:agent",
+        "lab-deployer": "system:serviceaccount:app:worker"
+      }
+    },
+    {
+      "kind": "github",
+      "alias": "github-actions",
+      "clients": {
+        "lab-schema": "repo:example/service:ref:refs/heads/main"
+      }
+    }
+  ]
+}

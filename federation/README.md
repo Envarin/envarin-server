@@ -1,0 +1,35 @@
+# Keycloak workload federation
+
+Envarin continues to authorize the Keycloak issuer, service account subject UUID, client ID, scope and current grant. An external JWT authenticates the client at Keycloak's token endpoint through [federated client authentication](https://www.keycloak.org/2026/01/federated-client-authentication). Quarkus only accepts the resulting Keycloak access token. Neither the external JWT nor the database credential becomes an Envarin grant.
+
+## Prepare an offline realm
+
+This proof of concept targets Keycloak 26.8.1 with the `client-auth-federated` feature enabled. It uses a dedicated OpenID Connect identity provider for each external issuer. Review the [server administration guide](https://www.keycloak.org/docs/26.8.0/server_admin/) before applying a configuration. Use a disposable realm first. The tool writes a new file, never updates a running realm and refuses to overwrite an existing output.
+
+1. Copy [example.json](example.json) into a private directory. Set `audience` to the canonical HTTPS URL of the receiving Keycloak realm. Match the CI runner profile and the Kubernetes projection exactly.
+2. Use trusted Kubernetes issuer and JWKS URLs accessible from Keycloak. Use the exact service account namespace and name. The identity provider permits reuse within a 600-second lifetime to support projected tokens across Agent polls. A copied bearer token can be replayed within this window. This OIDC path verifies signatures offline and does not check pod deletion through TokenReview. Vault uses its own [Kubernetes login](https://developer.hashicorp.com/vault/api-docs/auth/kubernetes) and independent audience.
+3. For GitHub.com use the exact subject from the approved workload's [OIDC configuration](https://docs.github.com/en/actions/reference/security/oidc). Repository subjects can include immutable IDs, an environment or a branch. Restrict changes to the trusted workflow and enforce protected environment and branch rules. Other jobs with the same subject can authenticate as that client. The helper uses the [GitHub issuer's published JWKS URL](https://token.actions.githubusercontent.com/.well-known/openid-configuration) and disables assertion reuse.
+4. Map only dedicated service clients with the intended scopes. Do not mix the GitHub schema role with a deployment or rotation role. The helper preserves the client and service user identities, replaces their client-secret authentication with `federated-jwt` and sets a 120-second access token lifetime. It rejects duplicate mappings, wildcard subjects and interactive clients. Review other existing realm settings before import.
+
+```sh
+python3 federation/clients.py /private/realm.json /private/plan.json /private/prepared-realm.json
+python3 -m unittest discover -s federation
+```
+
+The generated import can contain sensitive data from the original realm. Keep both files out of source control. Import into a new test realm or use your existing change procedure for live realms. Verify issuer, service account ID, audience, scopes and current grants after any import. Existing sessions can remain usable until expiry. Rotate removed secrets if rolling back. Use a trusted Keycloak connection and never route based on unverified JWT content.
+
+## Run the labs
+
+Use the matching client checkout. Prepare the [standard lab](../examples/lab/README.md), Python 3.12 with the client's `integrations/rotation/requirements.txt`, OpenSSL, and envtest binaries for the current machine. The integrated scenario also needs local Vault, initdb and pg_ctl binaries. Use full paths. Run the tests without a live cluster or cloud credentials.
+
+```sh
+export KUBEBUILDER_ASSETS=/absolute/path/to/envtest
+export ENVARIN_VAULT_BINARY=/absolute/path/to/vault
+python3 examples/lab/federation_test.py --client ../envarin
+./mvnw verify
+python3 examples/lab/run.py --client ../envarin --workload-identity
+```
+
+The [federation test](../examples/lab/federation_test.py) provisions a loopback Kubernetes API and disposable Keycloak realm. It exercises real service account TokenRequests, a local signing fixture for the GitHub issuer, and the Dart login path. It checks audience, wrong subject, wrong signature, expiry, client mismatch and replay. It uses pinned fixture verification keys. It does not contact GitHub Actions or test live JWKS rotation.
+
+The [leased deployment](../examples/lab/leased_deployment.dart) adds a dedicated deployment identity in a temporary realm. It publishes the lease profile digest in an encrypted release and tests runtime login, renewal, synchronous cleanup and a signed encrypted exit report. See `protocol/workload-identity.md` and `integrations/github-actions/README.md` in the client checkout for workload and workflow setup.

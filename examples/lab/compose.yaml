@@ -15,7 +15,7 @@ services:
       retries: 45
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.1
-    command: ["start-dev", "--import-realm"]
+    command: ["start-dev", "--import-realm", "--features=client-auth-federated"]
     environment:
       LAB_OWNER_PASSWORD: ${LAB_OWNER_PASSWORD:?generate a temporary password}
       LAB_PARTNER_PASSWORD: ${LAB_PARTNER_PASSWORD:?generate a temporary password}
@@ -28,4 +28,4 @@ services:
       LAB_DEPLOYER_SECRET: ${LAB_DEPLOYER_SECRET:?generate a temporary deployer secret}
     ports: ["127.0.0.1::8080"]
     volumes:
-      - ./envarin-realm.json:/opt/keycloak/data/import/envarin-realm.json:ro
+      - ${LAB_REALM_FILE:-./envarin-realm.json}:/opt/keycloak/data/import/envarin-realm.json:ro

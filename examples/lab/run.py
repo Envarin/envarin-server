@@ -173,7 +173,7 @@ def fresh(client, issuer, url):
                 peer.kill()
 
 
-def run(client, interactive, workspace=False):
+def run(client, interactive, workspace=False, lease=None):
     server = None
     try:
         compose("up", "-d", "--wait", "--wait-timeout", "120")
@@ -262,7 +262,7 @@ def run(client, interactive, workspace=False):
             fresh(client, issuer, url)
             membership.test(client, issuer, url, SLOT, SECRETS["LAB_MEMBER_PASSWORD"], sql, restart, interactive)
             if not interactive:
-                administration.test(client,issuer,url.split("/v1/")[0],SECRETS,restart,sql)
+                administration.test(client,issuer,url.split("/v1/")[0],SECRETS,restart,sql,lease)
     finally:
         try:
             stop(server)
@@ -285,7 +285,16 @@ if __name__ == "__main__":
     parser.add_argument("--client", type=Path, help="Path to the public Envarin client checkout")
     parser.add_argument("--interactive", action="store_true", help="Also open the real browser and CLI on a terminal")
     parser.add_argument("--workspace", action="store_true", help="Run an empty multi-account lab for separate CLI terminals")
+    parser.add_argument("--workload-identity",action="store_true",help="Include the isolated Kubernetes and Vault database lease scenario")
     args = parser.parse_args()
     if (args.interactive or args.workspace) and not (args.client and sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error("Interactive labs require --client and a terminal")
-    run(args.client.resolve() if args.client else None, args.interactive, args.workspace)
+    if args.workload_identity:
+        if not args.client or args.interactive or args.workspace:
+            parser.error("--workload-identity requires --client and a noninteractive lab")
+        from federation_test import leased_realm
+        with leased_realm(args.client.resolve()) as fixture:
+            SECRETS["LAB_REALM_FILE"]=str(fixture.home/"lease-realm.json")
+            run(args.client.resolve(),False,lease=fixture)
+    else:
+        run(args.client.resolve() if args.client else None, args.interactive, args.workspace)
