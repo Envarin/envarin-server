@@ -24,6 +24,7 @@ import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 public class DeliveryResource {
     @Inject JsonWebToken token;
     @Inject DataSource database;
+    @Inject MemberAccess access;
 
     @PathParam("project") UUID project;
     @PathParam("environment") UUID environment;
@@ -60,6 +61,9 @@ public class DeliveryResource {
         boolean scoped = token.getClaim("scope") instanceof String scope
                 && Arrays.asList(scope.split(" ")).contains("envarin." + action);
         try (var connection = database.getConnection()) {
+            if (MemberAccess.CLIENT.equals(client)) {
+                scoped = scoped && access.active(connection, relationship) != null;
+            }
             var pins = scoped ? authorize(connection, relationship, client, action) : null;
             Response result;
             if (pins == null) result = reply(403, null);

@@ -1,6 +1,6 @@
 # Envarin Community server
 
-This Java 21 proof of concept delivers a signed, encrypted test bundle from a publisher to a deployment account. Keycloak authenticates both machines. Quarkus checks the selected relationship and current PostgreSQL grants. The receiving Rust client verifies and decrypts locally.
+This Java 21 proof of concept delivers a signed, encrypted test bundle from a publisher to a deployment account. Keycloak authenticates machines and interactive CLI users. One user can explicitly switch between a direct relationship and an organization membership. Quarkus checks the selected relationship and current PostgreSQL grants. The receiving Rust client verifies and decrypts locally.
 
 **Synthetic data only.** The server accepts one fixed lab profile. The API has no general-purpose secret ingestion, user administration or recovery endpoint.
 
@@ -13,13 +13,19 @@ Use a JDK 21, Python 3.12 and Docker with Compose v2 on macOS or Linux. The Mave
 python3 examples/lab/run.py
 ```
 
-To also publish fresh ciphertext and decrypt it with the Dart/Rust client, install Dart and Rustup and point the runner at a trusted [public client checkout](https://github.com/Envarin/envarin/tree/38e1a9b7e4d24f7285578df94e8a354b038c30634d0eab4ac2a9a2cb2ed76e4f).
+For a fresh encrypted exchange and an automated Keycloak sign-in test, install Dart and Rustup. Use a matching [client checkout](https://github.com/Envarin/envarin) containing `scripts/connect.sh` and the member-v1 vault support.
 
 ```sh
 python3 examples/lab/run.py --client ../envarin
 ```
 
-The [runner](examples/lab/run.py) starts PostgreSQL 17 and Keycloak in an isolated Compose project on random loopback ports. A local Quarkus process applies the [Flyway migration](migrations/V1__deliveries.sql). The runner restarts it without migration credentials before the client tests. The lab generates temporary passwords, imports a [development realm](examples/lab/envarin-realm.json) and uses a disposable database. It stops its processes and removes its Compose resources on exit. Docker administrators can inspect the development credentials. Use the lab only on a trusted host.
+To try the browser and CLI yourself, run the following command on a private terminal. It displays credentials for a temporary lab user and two disposable vaults. See the [interactive walkthrough](examples/lab/README.md).
+
+```sh
+python3 examples/lab/run.py --client ../envarin --interactive
+```
+
+The [runner](examples/lab/run.py) starts PostgreSQL 17 and Keycloak in an isolated Compose project on random loopback ports. A local Quarkus process applies the [Flyway migrations](migrations). The runner restarts it without migration credentials before the client tests. The lab generates temporary passwords, imports a [development realm](examples/lab/envarin-realm.json) and uses a disposable database. It stops its processes and removes its Compose resources on exit. Docker administrators can inspect the development credentials. Use the lab only on a trusted host.
 
 The first test uses the frozen public exchange. It checks missing and invalid tokens, wrong audience, missing scope, relationship and route isolation, pin mismatch, malformed and oversized inputs, concurrent publication, a byte-exact read after a Quarkus restart and grant expiry and revocation with existing tokens. A warning about the deliberately incorrect audience is expected.
 
@@ -39,6 +45,8 @@ Use UUIDs for all three path parameters. Send an access token in `Authorization:
 A missing or invalid token yields 401. Invalid relationship selection yields 400. A failed grant or scope check yields 403 even for an unknown slot. The API rejects oversized bodies with 413 and invalid transcript evidence with 422.
 
 [Quarkus OIDC](https://quarkus.io/guides/security-oidc-bearer-token-authentication/) verifies RS256 access tokens against the configured issuer and `envarin-api` audience. The [resource](core/src/main/java/io/envarin/server/DeliveryResource.java) requires the exact issuer, subject, authorized client (`azp`), action, project, environment, slot and relationship. The database checks expiry, revocation and slot status on every request. A transaction holds shared locks through the decision and the event insert. Revocation takes effect for subsequent requests after commit. Already delivered copies and previously issued tokens have their own lifetimes.
+
+Interactive callers also need a valid selection for this exact access token. The [membership policy](core/src/main/java/io/envarin/server/MemberAccess.java) checks the selected relationship and active device on each delivery. A direct membership remains independent of a suspended partner. Machine credentials cannot use the interactive endpoints.
 
 ## Protocol boundary
 
@@ -64,4 +72,4 @@ The example uses [Keycloak realm import with environment placeholders](https://w
 
 The server sees public keys, signatures, test scope labels, relationship and service identifiers, timing, sizes and ciphertext. Operational events contain the selected route, actor, action and outcome. They cover processed grant decisions. Authentication failures and requests rejected before the resource method are outside that table. There is no external audit witness. A database administrator can still alter history.
 
-This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Interactive login, organization administration, delegated approval, persistent enrollment, production TLS, operator-resistant audit evidence and independent security review remain open.
+This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Organization administration, delegated approval, hardware attestation, production TLS, operator-resistant audit evidence and independent security review remain open.

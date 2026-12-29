@@ -55,6 +55,32 @@
         "other"
       ],
       "optionalClientScopes": []
+    },
+    {
+      "clientId": "envarin-cli",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": [
+        "http://127.0.0.1/callback"
+      ],
+      "webOrigins": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "use.refresh.tokens": "false"
+      },
+      "defaultClientScopes": [
+        "basic",
+        "envarin.interactive",
+        "envarin.consume",
+        "envarin.publish"
+      ],
+      "optionalClientScopes": []
     }
   ],
   "clientScopes": [
@@ -114,6 +140,31 @@
           }
         }
       ]
+    },
+    {
+      "name": "envarin.interactive",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      }
+    },
+    {
+      "name": "basic",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -128,6 +179,22 @@
       "username": "service-account-lab-deployer",
       "enabled": true,
       "serviceAccountClientId": "lab-deployer"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "username": "lab-member",
+      "email": "member@example.test",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Demo",
+      "lastName": "Member",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${LAB_MEMBER_PASSWORD}",
+          "temporary": false
+        }
+      ]
     }
   ]
 }

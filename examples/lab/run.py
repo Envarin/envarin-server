@@ -11,6 +11,8 @@ import socket
 import subprocess as sp
 import sys
 import time
+
+import membership
 from urllib import error, parse, request
 from uuid import uuid4
 
@@ -20,7 +22,7 @@ PROJECT, ENVIRONMENT, SLOT, WRITER, READER = [str(uuid4()) for _ in range(5)]
 SOURCE = "e+53hpD++K53C+LOZysh0IBBT065zxLrH9Z1oD0j/vY="
 TARGET = "J7mKLVIaj9KhJKHbmtKHYKzlO5ix33Irl+qehRmw7qU="
 SECRETS = {name: secrets.token_urlsafe(32) for name in
-           ("LAB_DB_PASSWORD", "LAB_PUBLISHER_SECRET", "LAB_DEPLOYER_SECRET", "LAB_OTHER_SECRET")}
+           ("LAB_DB_PASSWORD", "LAB_MEMBER_PASSWORD", "LAB_PUBLISHER_SECRET", "LAB_DEPLOYER_SECRET", "LAB_OTHER_SECRET")}
 LAB = "envarin-" + secrets.token_hex(6)
 HTTP = request.build_opener(request.ProxyHandler({}))
 
@@ -108,6 +110,7 @@ def boundaries(issuer, url, restart):
     exchange(url, "invalid", READER, expected=401)
     exchange(url, token(issuer, "other"), READER, expected=401)
     exchange(url, reader, None, expected=400)
+    exchange(url.split("/v1/")[0]+"/v1/me", reader, None, expected=403)
     exchange(url, reader, READER, expected=403)
     provision(issuer, SLOT, SOURCE, TARGET)
     exchange(url, reader, READER, expected=404)
@@ -169,7 +172,7 @@ def fresh(client, issuer, url):
                 peer.kill()
 
 
-def run(client):
+def run(client, interactive):
     server = None
     try:
         compose("up", "-d", "--wait", "--wait-timeout", "120")
@@ -199,7 +202,10 @@ def run(client):
         # Allow only a harmless lock column on each policy table.
         sql("""GRANT SELECT ON delivery_slot, delivery_grant, delivery TO delivery_api;
                GRANT UPDATE (lock_marker) ON delivery_slot, delivery_grant TO delivery_api;
-               GRANT INSERT ON delivery, delivery_event TO delivery_api;""")
+               GRANT INSERT ON delivery, delivery_event TO delivery_api;
+               GRANT SELECT, UPDATE(lock_marker) ON membership, organization TO delivery_api;
+               GRANT SELECT, INSERT, UPDATE, DELETE ON selection_challenge, selected_identity TO delivery_api;
+               GRANT SELECT, INSERT, UPDATE(revoked_at) ON member_device TO delivery_api;""")
         if sql("""SELECT has_table_privilege('delivery_api', 'delivery', 'UPDATE,DELETE')
                   OR has_table_privilege('delivery_api', 'delivery_event', 'UPDATE,DELETE')
                   OR has_column_privilege('delivery_api', 'delivery_grant', 'action', 'UPDATE')
@@ -213,6 +219,7 @@ def run(client):
         boundaries(issuer, url, restart)
         if client:
             fresh(client, issuer, url)
+            membership.test(client, issuer, url, SLOT, SECRETS["LAB_MEMBER_PASSWORD"], sql, restart, interactive)
     finally:
         try:
             stop(server)
@@ -233,5 +240,8 @@ def stop(server):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--client", type=Path, help="Path to the public Envarin client checkout")
+    parser.add_argument("--interactive", action="store_true", help="Also open the real browser and CLI on a terminal")
     args = parser.parse_args()
-    run(args.client.resolve() if args.client else None)
+    if args.interactive and not (args.client and sys.stdin.isatty() and sys.stdout.isatty()):
+        parser.error("--interactive requires --client and a terminal")
+    run(args.client.resolve() if args.client else None, args.interactive)
