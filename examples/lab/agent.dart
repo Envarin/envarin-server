@@ -37,11 +37,17 @@ Future<void> agentTest(
     String mode = 'refresh',
     String? ownerPin,
     bool watch = false,
+    Json? init,
+    int minimum = 0,
   }) async {
     final process = await Process.start(
       config['agent'],
       [
-        watch ? 'watch' : 'once',
+        init != null
+            ? 'init'
+            : watch
+            ? 'watch'
+            : 'once',
         dir.path,
         'laptop',
         config['issuer'],
@@ -52,6 +58,12 @@ Future<void> agentTest(
         binding,
         ownerPin ?? expected,
         mode,
+        if (init != null) ...[
+          init['revision'].toString(),
+          init['anchor'],
+          minimum.toString(),
+          '0',
+        ],
       ],
       environment: {
         'ENVARIN_POC_DEVICE': Platform.environment['ENVARIN_POC_DEVICE']!,
@@ -64,7 +76,7 @@ Future<void> agentTest(
     final output = (watch ? lines.take(2) : lines).toList();
     final errors = process.stderr.transform(utf8.decoder).join();
     process.stdin.writeln(machine['unlock']);
-    process.stdin.writeln(config['agent_secret']);
+    if (init == null) process.stdin.writeln(config['agent_secret']);
     await process.stdin.close();
     final List<String> records;
     try {
@@ -118,6 +130,68 @@ Future<void> agentTest(
   check(!(await owner.run(reports))['ready'], 'No fabricated readiness');
   await deny(member.run(reports));
   await deny(service.request('GET', '/v1/agents/sets/$set/$binding'));
+  final anchor = await owner.run('agents $set') as Json;
+  await run(1); // No trust on first use
+  await run(0, init: anchor);
+  await run(1, init: anchor);
+  final login = await Workload.login(
+    Uri.parse(config['issuer']),
+    Uri.parse(config['api']),
+    client,
+    config['agent_secret'],
+  );
+  final Json original;
+  try {
+    original =
+        await login.request('GET', '/v1/agents/sets/$set/$binding') as Json;
+  } finally {
+    login.close();
+  }
+  Future<Json> deliver(Json task) async {
+    final device = await Participant.vault(
+      LabRole.member,
+      'project',
+      dir,
+      'laptop',
+      [machine['unlock']],
+    );
+    try {
+      return await device.request('agent_check', {
+        'assignment': {
+          'issuer': config['issuer'],
+          'api': config['api'],
+          'client': client,
+          'set': set,
+          'environment': env,
+          'id': binding,
+          'expected': expected,
+          'mode': 'refresh',
+        },
+        'task': task,
+        'history': false,
+      }) as Json;
+    } finally {
+      await device.close();
+    }
+  }
+
+  for (final field in ['votes', 'release', 'policy', 'signature']) {
+    final changed = jsonDecode(jsonEncode(original));
+    changed['authorization'].remove(field);
+    await deny(deliver(changed), 0);
+  }
+  final tampered = jsonDecode(jsonEncode(original));
+  tampered['authorization']['votes'].clear();
+  await deny(deliver(tampered), 0);
+  final weakened = jsonDecode(jsonEncode(original));
+  weakened['authorization']['policy']['rules'][env][0] = 0;
+  await deny(deliver(weakened), 0);
+  // Simulate process death after the Rust vault commits and before HTTP POST.
+  final retry = await deliver(original);
+  check(
+    (await deliver(original))['receipt'] == retry['receipt'],
+    'Stable retry across restart',
+  );
   await run(1, ownerPin: 'wrong');
   await run(1, mode: 'validate');
   await submit(1);
@@ -136,6 +210,17 @@ Future<void> agentTest(
     (await run(0, watch: true))['operation'] == 'refresh',
     'Automatic CI grant',
   );
+  await deny(
+    deliver(original),
+    0,
+  ); // Server hid a previously acknowledged result.
+  final checkpoint = File('${dir.path}/agent-laptop-$binding.json');
+  final saved = await checkpoint.readAsString();
+  final corrupt = jsonDecode(saved);
+  corrupt['state']['revision'] = 1;
+  await checkpoint.writeAsString(jsonEncode(corrupt));
+  await run(1);
+  await checkpoint.writeAsString(saved);
   final active = (await owner.run('ci-grants $set') as List).singleWhere(
     (g) => g['current'],
   );
@@ -187,6 +272,10 @@ Future<void> agentTest(
     (await run(2))['status'] == 'blocked',
     'Independent validation failure',
   );
+  await deny(
+    deliver(original),
+    0,
+  ); // Replay an old, correctly signed authorization.
   final blocked = await owner.run(reports);
   check(
     !blocked['ready'] &&
@@ -197,13 +286,42 @@ Future<void> agentTest(
   await edit('override $set 6 $entry $env');
   await run(0);
   await submit(0);
-  await owner.run('agent-remove $set 7 $binding');
+  await owner.run('policy $env commit $set');
+  await edit('override $set 7 $entry $env');
+  await edit('override $set 8 $entry $env');
+  check(
+    (await run(0))['revision'] == '9',
+    'Offline catch-up validates intervening decisions',
+  );
+  await owner.run('policy $env immediate $set');
+  await owner.run('agent-remove $set 9 $binding');
   await run(1);
   await submit(1);
-  binding = (await owner.run('agent-add $set 8 $env $identity'))['binding'];
+  await owner.run('policy $env approval 1 $set');
+  final validation = await edit('agent-add $set 10 $env $identity');
+  binding = validation['binding'];
+  final change = validation['change'];
+  final vote = await member.run('review-change $invite $code $change');
+  await member.run(
+    "vote-change $invite $code $change ${vote['receipt']} approve",
+  );
+  await owner.run('publish-change $set $change');
   await run(1);
+  await run(
+    0,
+    init: await owner.run('agents $set'),
+    mode: 'validate',
+    minimum: 1,
+  );
   await run(0, mode: 'validate');
   await submit(1);
   check((await owner.run(reports))['ready'], 'Validation without CI authority');
-  await owner.run('agent-remove $set 9 $binding');
+  await owner.run('policy $env immediate $set');
+  await edit('override $set 11 $entry $env');
+  await run(1, mode: 'validate');
+  check(
+    !(await owner.run(reports))['ready'],
+    'Local minimum blocks a signed downgrade',
+  );
+  await owner.run('agent-remove $set 12 $binding');
 }

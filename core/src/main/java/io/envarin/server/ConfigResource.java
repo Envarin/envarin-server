@@ -233,7 +233,7 @@ public class ConfigResource {
 
     // Lock every head in a consistent order, including unchanged sources.
     // The signature covers the complete read set and every resulting packet.
-    private Response commit(UUID id, UUID pid, byte[] input, UUID publishing) throws Exception {
+    private Response commit(UUID id, UUID pid, byte[] input, UUID publishing, byte[] release) throws Exception {
         var actor = db.actor(selected);
         var project = (UUID)db.one("SELECT project_id FROM config_set WHERE id=? AND holder=?",
                 id,actor.device()).get("project_id");
@@ -276,13 +276,31 @@ public class ConfigResource {
                 body.get("agents"),versions,digests);
         String digest = ConfigPacket.verifyBatch(author.signing(),body.path("signature"),project,id,source,scope,parents,digests);
         allow(digest.equals(body.get("digest").textValue()));
-        var gate = control.evaluate(actor,target,author.signing(),pid,supplier,body,publishing);
+        var votes = JSON.createObjectNode();
+        var gate = control.evaluate(actor,target,author.signing(),pid,supplier,body,publishing,votes);
         if (gate!=null) return gate;
         control.invalidate(project,actor.device());
         for (var update : packets.entrySet()) {
             append(heads.get(update.getKey()),update.getValue(),actor);
         }
-        for (var job : jobs) job.publish(db,token.getIssuer());
+        if (!jobs.isEmpty()) {
+            var policy = body.path("governance").path("policy");
+            var proof = JSON.createObjectNode();
+            proof.put("target",id.toString()).put("source",source).put("scope",scope);
+            proof.set("parents",JSON.valueToTree(parents));
+            proof.set("updates",JSON.valueToTree(digests));
+            proof.set("signature",body.get("signature"));
+            proof.set("policy",policy);
+            proof.set("votes",votes);
+            if (publishing!=null) {
+                var seal=ConfigPacket.parse(release).path("signature");
+                ChangeControl.verify(author.signing(),seal,"agent-release",digest,publishing.toString(),
+                        policy.path("stamp").asText(),policy.path("commitment").asText());
+                proof.set("release",seal);
+            }
+            String evidence = proof.toString();
+            for (var job : jobs) job.publish(db,token.getIssuer(),evidence);
+        }
         checkCapacity(project,actor.device());
         if (pid!=null) {
             db.update("UPDATE config_proposal SET state='applied' WHERE id=? AND state='pending'",pid);
@@ -293,18 +311,18 @@ public class ConfigResource {
 
     @PUT @Path("{set}") @Consumes(APPLICATION_JSON)
     public Response edit(@PathParam("set") UUID id,byte[] input) throws Exception {
-        return commit(id,null,input,null);
+        return commit(id,null,input,null,null);
     }
 
     @POST @Path("{set}/changes/{change}/publish")
-    public Response publishChange(@PathParam("set") UUID id,@PathParam("change") UUID change) throws Exception {
+    public Response publishChange(@PathParam("set") UUID id,@PathParam("change") UUID change, byte[] release) throws Exception {
         var actor = db.actor(selected);
         var stored = db.one("""
                 SELECT proposal,body::text AS body FROM config_change
                 WHERE id=? AND target=? AND author=? AND state='pending'
                 """,change,id,actor.device());
         return commit(id,(UUID)stored.get("proposal"),
-                ((String)stored.get("body")).getBytes(java.nio.charset.StandardCharsets.UTF_8),change);
+                ((String)stored.get("body")).getBytes(java.nio.charset.StandardCharsets.UTF_8),change,release);
     }
 
     private static void scope(ConfigPacket packet, SetInfo set, Access access) {
@@ -428,7 +446,7 @@ public class ConfigResource {
 
     @PUT @Path("{set}/proposals/{proposal}") @Consumes(APPLICATION_JSON)
     public Response apply(@PathParam("set") UUID id,@PathParam("proposal") UUID pid,byte[] input) throws Exception {
-        return commit(id,pid,input,null);
+        return commit(id,pid,input,null,null);
     }
 
     @DELETE @Path("{set}/proposals/{proposal}")

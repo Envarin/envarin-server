@@ -174,7 +174,7 @@ public class ChangeResource {
                 GROUP BY environment_id,decision
                 """,id);
         return reply(Map.of("packet",packet,"state",row.get("state"),"requirements",JSON.readTree((String)row.get("rules")),
-                "votes",counts,"revisions",revisions));
+                "votes",counts,"revisions",revisions,"delegated",body.has("agents")));
     }
 
     @POST @Path("reviews/{invite}/{id}/{decision}") @Consumes(APPLICATION_JSON)

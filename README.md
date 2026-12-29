@@ -57,7 +57,7 @@ Follow the [schema walkthrough](examples/lab/schemas.md) to import application r
 
 ## Customer-operated Agent
 
-Follow the [Agent walkthrough](examples/lab/agent.md) to verify published configurations, preview incoming contracts and refresh one CI authorization with a scoped Keycloak service account.
+Follow the [Agent walkthrough](examples/lab/agent.md) to check approval signatures and local checkpoints, validate published configurations, preview incoming contracts and refresh one CI authorization with a scoped Keycloak service account.
 
 ## CI/CD schema submissions
 

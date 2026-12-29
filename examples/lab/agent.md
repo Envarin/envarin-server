@@ -7,7 +7,7 @@ Run this synthetic scenario with matching server and client checkouts, Java 21, 
 python3 examples/lab/run.py --client ../envarin
 ```
 
-The [Agent test](agent.dart) extends the [CI workflow](pipeline.md). It checks approval before enrollment, wrong pins and scopes, release denial before the first result, automatic renewal, repeated polling, independent build previews, invalid secrets, repair, removal and validation without CI permissions. The harness checks storage and process output for synthetic plaintext markers.
+The [Agent test](agent.dart) extends the [CI workflow](pipeline.md). It checks approval before enrollment, wrong pins and scopes, release denial before the first result, automatic renewal, repeated polling, independent build previews, invalid secrets, repair, removal and validation without CI permissions. It also removes approvals and publication signatures, changes a threshold, replays a genuine older revision, corrupts a checkpoint, simulates a failed delivery and catches up across two offline changes. A second binding requires one approval locally and rejects a later switch to immediate publication. The harness checks storage and process output for synthetic plaintext markers.
 
 ## Try it manually
 
@@ -29,7 +29,13 @@ Verify the new pin independently. In the owner CLI replace the placeholders and 
 agent-add SET REV ENV lab-agent 00000000-0000-4000-8000-000000000007 AGENT_PIN .poc/agent.public lab-schema 00000000-0000-4000-8000-000000000006 CI_PIN .poc/ci.public
 ```
 
-For validation alone omit the last four arguments and use `validate` below. Finish any required approvals. Get BINDING and OWNER_PIN from `agents SET` and independently confirm the owner pin. On the Agent host run the following command with the lab issuer and API origin. Enter the Agent device password and lab-agent client secret when prompted.
+For validation alone omit the last four arguments and use `validate` below. Finish any required approvals. After publication run `agents SET`. Confirm BINDING, OWNER_PIN, the new revision REV and its ANCHOR digest with the owner independently. Initialize once on the Agent host using only the device password. This lab uses `0 0` to follow the signed policy and allow immediate changes. Use `2 1 OWNER_ORG` for two approvals including one in a pinned owner organization, after configuring an appropriate policy and eligible reviewers.
+
+```sh
+./scripts/agent.sh init .poc/agent runner ISSUER API lab-agent SET ENV BINDING OWNER_PIN refresh REV ANCHOR 0 0
+```
+
+Start polling with the same arguments. Enter the Agent device password and lab-agent client secret when prompted.
 
 ```sh
 ./scripts/agent.sh watch .poc/agent runner ISSUER API lab-agent SET ENV BINDING OWNER_PIN refresh
@@ -44,6 +50,8 @@ For validation alone omit the last four arguments and use `validate` below. Fini
 
 [Migration V8](../../migrations/V8__customer_agents.sql) adds encrypted jobs, delegated CI authority and encrypted build previews. The runtime role needs SELECT and INSERT on agent_job, UPDATE on its result and checked_at columns, and UPDATE on schema_submission.preview in addition to the existing grants. The [lab bootstrap](run.py) applies those rights.
 
-[AgentResource](../../core/src/main/java/io/envarin/server/AgentResource.java) requires the API audience, `envarin.agent` scope and the assigned issuer, client and service subject. GET and POST at `/v1/agents/sets/{set}/{binding}` fetch work and deliver signed reports with optional grants. POST at the same path plus `/preview` returns a candidate assessment encrypted to the owner. The active holder reads reports at `/v1/agents/sets/{set}/environments/{env}`. The server verifies scope, signatures and freshness. Only the owner client can inspect the signed report content and evaluate all release gates.
+[Migration V9](../../migrations/V9__agent_governance.sql) stores the signed governance evidence on each job. Old jobs have no proof and are ineligible for work and new releases. Use matching binaries and a new published revision for existing installations. Re-enroll when moving to a fresh vault. A missing checkpoint is never initialized by polling.
 
-A 30-day delegation allows renewals after six days. Each report or CI grant lasts up to seven days within the delegation. A revision change invalidates prior work immediately. Watch mode authenticates afresh on each outbound poll. The lab trusts the service for current state, approval and revocation enforcement. See `protocol/agent-v1.md` in the matching client checkout for wire details and limitations.
+[AgentResource](../../core/src/main/java/io/envarin/server/AgentResource.java) requires the API audience, `envarin.agent` scope and the assigned issuer, client and service subject. GET and POST at `/v1/agents/sets/{set}/{binding}` fetch work and deliver signed reports with optional grants. GET at the same path plus `/history/{revision}` retrieves an earlier job with its proof only while the matching binding is active. The native Agent checks each intermediate parent and authorization before processing the latest head. POST at the same path plus `/preview` returns a candidate assessment encrypted to the owner. The active holder reads reports at `/v1/agents/sets/{set}/environments/{env}`. The server verifies scope, signatures and freshness. Only the owner client can inspect the signed report content and evaluate all release gates.
+
+A 30-day delegation allows renewals after six days. Each report or CI grant lasts up to seven days within the delegation. A revision change invalidates prior work immediately. Watch mode authenticates afresh on each outbound poll. The Agent verifies the signed policy, votes and publication decision locally. The service remains responsible for current membership, delivery of the latest head and revocations. See `protocol/agent-v1.md` in the matching client checkout for wire details and limitations.

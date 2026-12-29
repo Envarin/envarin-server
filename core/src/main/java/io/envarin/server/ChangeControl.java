@@ -2,6 +2,7 @@ package io.envarin.server;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.RequestScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -24,7 +25,7 @@ class ChangeControl {
         }
     }
 
-    private record Reviewer(String environment,String code,boolean internal,UUID person,JsonNode mandate) {}
+    private record Reviewer(String environment,String code,boolean internal,UUID person,String organization,String signingPin,JsonNode mandate) {}
     private record Plan(Map<String,Rule> rules,Map<String,Reviewer> reviewers,String stamp) {}
 
     static void allow(boolean ok) {
@@ -82,7 +83,7 @@ class ChangeControl {
             // Exclude the applying owner and the supplier behind a proposed replacement,
             // even when a different relationship or second device is selected.
             for (var row : db.rows("""
-                    SELECT r.id,r.invitation,r.mandate::text AS mandate,r.code,i.environment_id,i.subject,
+                    SELECT r.id,r.invitation,r.mandate::text AS mandate,r.code,i.environment_id,i.subject,i.organization_id,d.evidence::text AS evidence,
                         COALESCE(i.organization_id=p.organization_id,false) AS internal
                     FROM change_reviewer r JOIN project_invite i ON i.id=r.invitation
                     JOIN project_environment e ON e.id=i.environment_id JOIN project p ON p.id=e.project_id
@@ -99,7 +100,8 @@ class ChangeControl {
                 if (!rules.containsKey(env) || rules.get(env).approvals()==0) continue;
                 versions.add(row.get("id"));
                 members.put(row.get("invitation").toString(),new Reviewer(env,(String)row.get("code"),
-                        (boolean)row.get("internal"),(UUID)row.get("subject"),JSON.readTree((String)row.get("mandate"))));
+                        (boolean)row.get("internal"),(UUID)row.get("subject"),Objects.toString(row.get("organization_id"),"direct"),
+                        MemberProof.signingPin(JSON.readTree((String)row.get("evidence")).get("signing")),JSON.readTree((String)row.get("mandate"))));
             }
         }
         return new Plan(rules,members,MemberProof.digest(JSON.writeValueAsBytes(versions)));
@@ -123,28 +125,54 @@ class ChangeControl {
         }
     }
 
-    private static Response challenge(Plan plan) {
+    private static Response challenge(Plan plan,String organization) {
         var reviewers=new ArrayList<Map<String,Object>>();
         plan.reviewers().forEach((id,r)->reviewers.add(Map.of("invitation",id,"code",r.code(),"mandate",r.mandate())));
         return Response.status(428).header("Cache-Control","no-store").entity(
-                Map.of("stamp",plan.stamp(),"requirements",plan.rules(),"reviewers",reviewers)).build();
+                Map.of("organization",organization,"stamp",plan.stamp(),"requirements",plan.rules(),"reviewers",reviewers)).build();
+    }
+
+    // The Agent gets the owner-certified eligibility and note receipts, never the
+    // reviewer notes, access grants, configuration document or commit message.
+    private void verifyPolicy(Plan plan, String organization, JsonNode key, String digest,
+                              UUID id, String commitment, Map<String,String> receipts, JsonNode policy) throws Exception {
+        var rules = new TreeMap<String,List<Integer>>();
+        plan.rules().forEach((env,r)->rules.put(env,List.of(r.approvals(),r.internal())));
+        var roster = new TreeMap<String,List<String>>();
+        for (var entry : plan.reviewers().entrySet()) {
+            var reviewer=entry.getValue();
+            String person=MemberProof.digest(JSON.writeValueAsBytes(List.of(token.getIssuer(),reviewer.person())));
+            roster.put(entry.getKey(),List.of(reviewer.environment(),person,reviewer.organization(),
+                    reviewer.signingPin(),receipts.get(entry.getKey())));
+        }
+        allow(policy.isObject() && policy.size()==7 && policy.path("id").asText().equals(id.toString())
+                && policy.path("stamp").asText().equals(plan.stamp()) && policy.path("org").asText().equals(organization)
+                && policy.path("commitment").asText().equals(commitment)
+                && policy.path("rules").equals(JSON.valueToTree(rules)) && policy.path("roster").equals(JSON.valueToTree(roster)));
+        verify(key,policy.path("signature"),"agent-policy",digest,id.toString(),plan.stamp(),commitment,organization,
+                MemberProof.digest(JSON.writeValueAsBytes(List.of(rules,roster))));
     }
 
     // Called after verifying the complete signed batch, under the same graph lock
     // and transaction as publication. Nothing pending can update an active head.
     Response evaluate(AdminDb.Actor actor,ConfigResource.SetInfo target,JsonNode key,UUID pid,UUID supplier,
-                      JsonNode body,UUID publishing) throws Exception {
+                      JsonNode body,UUID publishing,ObjectNode votes) throws Exception {
         var plan=plan(target,supplier,body);
-        if (plan.rules().isEmpty()) {
+        boolean delegated=body.has("agents");
+        if (plan.rules().isEmpty() && !delegated) {
             current(publishing==null && !body.has("governance"));
             return null;
         }
         quorum(plan,plan.reviewers().keySet());
-        if (!body.has("governance")) return challenge(plan);
+        String organization=db.one("SELECT organization_id FROM project WHERE id=?",target.project())
+                .get("organization_id").toString();
+        if (!body.has("governance")) return challenge(plan,organization);
         var control=body.get("governance");
         var notes=control.path("notes");
-        if (!control.isObject() || control.size()!=2 || !notes.isObject() || !notes.has("owner")
-                || notes.size()!=plan.reviewers().size()+1) throw new BadRequestException();
+        boolean immediate=plan.rules().isEmpty();
+        if (!control.isObject() || control.size()!=(delegated?3:2) || !notes.isObject()
+                || (!immediate && !notes.has("owner"))
+                || notes.size()!=(immediate?0:plan.reviewers().size()+1)) throw new BadRequestException();
         var id=AdminDb.id(control.path("id").textValue());
         String digest=body.get("digest").textValue();
         String commitment=null;
@@ -158,6 +186,11 @@ class ChangeControl {
             current(c.equals(List.of(id.toString(),target.project().toString(),target.id().toString(),
                     body.get("scope").textValue(),digest,plan.stamp(),commitment,reviewer==null?"owner":reviewer.code())));
             receipts.put(entry.getKey(),packet.digest());
+        }
+        if (delegated) verifyPolicy(plan,organization,key,digest,id,immediate?"-":commitment,receipts,control.path("policy"));
+        if (immediate) {
+            current(publishing==null);
+            return null;
         }
         if (publishing!=null) {
             current(publishing.equals(id));
@@ -174,8 +207,10 @@ class ChangeControl {
                 var ctx=invitations.context(invite,actor);
                 var reviewer=plan.reviewers().get(invite.toString());
                 current(reviewer!=null && ctx.holder() && "active".equals(ctx.state()) && ctx.code().equals(reviewer.code()));
-                verify(((JsonNode)ctx.data().get("recipient")).get("signing"),JSON.readTree((String)row.get("signature")),
-                        "change-vote",receipts.get(invite.toString()),"approve");
+                var signing=((JsonNode)ctx.data().get("recipient")).get("signing");
+                var signature=JSON.readTree((String)row.get("signature"));
+                verify(signing,signature,"change-vote",receipts.get(invite.toString()),"approve");
+                if (delegated) votes.set(invite.toString(),JSON.valueToTree(Map.of("signing",signing,"signature",signature)));
                 approvals.add(invite.toString());
             }
             quorum(plan,approvals);

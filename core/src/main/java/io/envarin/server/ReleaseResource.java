@@ -61,7 +61,7 @@ public class ReleaseResource {
                 env, set.project(), actor.device());
         if (!db.rows("""
                 SELECT id FROM agent_job WHERE set_id=? AND revision=? AND environment_id=?
-                  AND (expires_at<=clock_timestamp() OR checked_at IS NULL OR checked_at<=clock_timestamp()-interval '7 days')
+                  AND (governance_proof IS NULL OR expires_at<=clock_timestamp() OR checked_at IS NULL OR checked_at<=clock_timestamp()-interval '7 days')
                 """,setId,set.revision(),env).isEmpty()) throw new ClientErrorException(409);
         db.rows("""
                 UPDATE config_release SET revoked_at=clock_timestamp()

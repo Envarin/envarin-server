@@ -44,13 +44,13 @@ public class AgentResource {
     }
 
     record Job(ConfigPacket packet, String agent, String machine) {
-        void publish(AdminDb db, String issuer) throws Exception {
+        void publish(AdminDb db, String issuer, String proof) throws Exception {
             var c = packet.context();
             db.update("""
-                    INSERT INTO agent_job(id,set_id,revision,environment_id,issuer,client_id,subject,agent,machine,packet,receipt,expires_at)
-                    VALUES (?,?,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?,to_timestamp(?))
+                    INSERT INTO agent_job(id,set_id,revision,environment_id,issuer,client_id,subject,agent,machine,packet,receipt,expires_at,governance_proof)
+                    VALUES (?,?,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?,to_timestamp(?),?::jsonb)
                     """, AdminDb.id(c.get(8)),AdminDb.id(c.get(1)),Integer.parseInt(c.get(2)),AdminDb.id(c.get(3)),
-                    issuer,c.get(11),AdminDb.id(c.get(12)),agent,machine,packet.json(),packet.digest(),epoch(c.get(14)));
+                    issuer,c.get(11),AdminDb.id(c.get(12)),agent,machine,packet.json(),packet.digest(),epoch(c.get(14)),proof);
         }
     }
 
@@ -98,7 +98,7 @@ public class AgentResource {
         allow(token.getClaim("scope") instanceof String scope
                 && Arrays.asList(scope.split(" ")).contains("envarin.agent"));
         return db.one("""
-                SELECT j.agent::text,j.machine::text,j.packet::text,j.receipt,j.result::text,j.expires_at,
+                SELECT j.governance_proof::text,j.agent::text,j.machine::text,j.packet::text,j.receipt,j.result::text,j.expires_at,
                     j.checked_at IS NULL OR j.checked_at<=clock_timestamp()-interval '6 days' AS due,
                     d.evidence::text AS public
                 FROM agent_job j JOIN config_set s ON s.id=j.set_id AND s.head=j.revision
@@ -106,28 +106,49 @@ public class AgentResource {
                 JOIN organization_owner a ON a.organization_id=o.id
                 JOIN membership m ON m.id=a.membership_id
                 JOIN member_device d ON d.id=s.holder AND d.membership_id=m.id
-                WHERE j.id=? AND s.id=? AND j.issuer=? AND j.subject::text=? AND j.client_id=?
+                WHERE j.governance_proof IS NOT NULL AND j.id=? AND s.id=? AND j.issuer=? AND j.subject::text=? AND j.client_id=?
                   AND j.expires_at>clock_timestamp() AND m.suspended_at IS NULL AND m.expires_at>clock_timestamp()
                   AND d.revoked_at IS NULL AND p.archived_at IS NULL AND o.suspended_at IS NULL
                 FOR SHARE OF s,p,m,o,d FOR UPDATE OF j
                 """,id,setId,token.getIssuer(),token.getSubject(),(String)token.getClaim("azp"));
     }
 
-    @GET @Path("{id}")
-    public Response work(@PathParam("id") UUID id) throws Exception {
-        var row = live(id);
-        var key = JSON.readTree((String)row.get("public"));
+    private JsonNode job(Map<String,Object> row, Object owner) throws Exception {
+        var key = JSON.readTree((String)owner);
         var job = JSON.createObjectNode();
         job.set("owner", JSON.valueToTree(Map.of("signing",key.get("signing"),"encryption",key.get("encryption"))));
         for (var field : List.of("agent","machine","packet"))
             job.set(field,JSON.readTree(Objects.toString(row.get(field),"null")));
+        return job;
+    }
+
+    @GET @Path("{id}/history/{revision}")
+    public Response history(@PathParam("id") UUID id, @PathParam("revision") int revision) throws Exception {
+        var current = live(id);
+        var old = db.one("""
+                SELECT j.agent::text,j.machine::text,j.packet::text,j.governance_proof::text
+                FROM agent_job j JOIN agent_job active ON active.receipt=?
+                WHERE j.id=active.id AND j.set_id=active.set_id AND j.revision=? AND j.revision<active.revision
+                  AND j.issuer=active.issuer AND j.subject=active.subject AND j.client_id=active.client_id
+                  AND j.agent=active.agent AND j.environment_id=active.environment_id
+                  AND j.governance_proof IS NOT NULL AND j.expires_at>clock_timestamp()
+                """,current.get("receipt"),revision);
+        return reply(Map.of("job",job(old,current.get("public")),
+                "authorization",JSON.readTree((String)old.get("governance_proof"))));
+    }
+
+    @GET @Path("{id}")
+    public Response work(@PathParam("id") UUID id) throws Exception {
+        var row = live(id);
+        var job = job(row,row.get("public"));
         var pending = db.rows("""
                 SELECT b.candidate::text FROM schema_submission b JOIN schema_pipeline g ON g.id=b.pipeline_id
                 WHERE g.authority=? AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
                   AND b.candidate IS NOT NULL AND b.preview IS NULL
                 ORDER BY b.received_at,b.id LIMIT 1
                 """,row.get("receipt"));
-        return reply(Map.of("job",job,"previous",JSON.readTree(Objects.toString(row.get("result"),"null")),
+        return reply(Map.of("job",job,"authorization",JSON.readTree((String)row.get("governance_proof")),
+                "previous",JSON.readTree(Objects.toString(row.get("result"),"null")),
                 "candidate",JSON.readTree(pending.isEmpty()?"null":(String)pending.get(0).get("candidate"))));
     }
 
@@ -157,7 +178,9 @@ public class AgentResource {
         var result = ConfigPacket.verify(JSON.writeValueAsBytes(data.path("result")),"agent-result",5,key);
         var r = result.context();
         allow(r.get(0).equals(id.toString()) && r.get(1).equals(input.get(9).textValue()) && r.get(2).equals(row.get("receipt")));
-        if (!Boolean.TRUE.equals(row.get("due")) || Math.abs(epoch(r.get(4))-Instant.now().getEpochSecond())>120)
+        long issued = epoch(r.get(4)), now = Instant.now().getEpochSecond();
+        // An offline retry may deliver the exact response saved before an interrupted POST.
+        if (!Boolean.TRUE.equals(row.get("due")) || issued>now+60 || issued<=now-6*86400)
             throw new ClientErrorException(409);
         if (row.get("machine")==null) {
             allow(data.get("grant").isNull() && r.get(3).equals("-"));
@@ -174,9 +197,9 @@ public class AgentResource {
                     """,setId,env,token.getIssuer(),c.get(6),subject);
             db.update("""
                     INSERT INTO schema_pipeline(id,set_id,revision,environment_id,issuer,client_id,subject,machine,packet,receipt,authority,expires_at)
-                    VALUES (?,?,?,?,?,?,?,?::jsonb,?::jsonb,?,?,least(?,clock_timestamp()+interval '7 days')) ON CONFLICT DO NOTHING
+                    VALUES (?,?,?,?,?,?,?,?::jsonb,?::jsonb,?,?,least(?,to_timestamp(?)+interval '7 days')) ON CONFLICT DO NOTHING
                     """,grantId,setId,Integer.parseInt(c.get(2)),env,token.getIssuer(),c.get(6),subject,
-                    row.get("machine"),grant.json(),grant.digest(),row.get("receipt"),row.get("expires_at"));
+                    row.get("machine"),grant.json(),grant.digest(),row.get("receipt"),row.get("expires_at"),issued);
             db.event(null,"agent-ci-refresh",grantId);
         }
         // Use the signed time for both the Agent and server renewal windows.

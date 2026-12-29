@@ -43,6 +43,10 @@ record MemberProof(String fingerprint, String classicalPin, String pqPin, String
         return ordered;
     }
 
+    static String signingPin(JsonNode signing) throws IOException {
+        return digest(JSON.writeValueAsBytes(keys(signing)));
+    }
+
     static String contactPin(JsonNode contact) throws IOException {
         try {
             require(contact.isObject() && contact.size() == 2);
