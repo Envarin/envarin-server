@@ -43,6 +43,10 @@ Follow the [configuration walkthrough](examples/lab/configuration.md) after prov
 
 A fresh share is required after each revision. The server sees rights, proposal kind, timing, sizes and routing metadata. The owner client resolves configuration inheritance and validates proposed entry changes locally. The automated lab exercises the full workflow and checks configuration and event rows for synthetic plaintext markers.
 
+## Workload releases and verification
+
+Follow the [deployment walkthrough](examples/lab/deployment.md) for exports, environment injection and private reports. The [release API](core/src/main/java/io/envarin/server/ReleaseResource.java) uses a dedicated Keycloak service account and a separately pinned workload key. [Flyway V5](migrations/V5__configuration_releases.sql) stores encrypted releases, one-use challenges, encrypted reports and export metadata. The server sees scope IDs and times. The owner checks signatures and opens the results locally. The earlier delivery fixture below remains a separate interoperability test.
+
 ## Delivery API
 
 `/v1/projects/{project}/environments/{environment}/deliveries/{slot}`

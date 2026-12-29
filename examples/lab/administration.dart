@@ -6,6 +6,7 @@ import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 import 'package:envarin_crypto/scenario.dart' show Rejected;
 
 part 'configuration.dart';
+part 'deployment.dart';
 
 void check(bool valid, String step) {
   if (!valid) throw StateError(step);
@@ -174,6 +175,7 @@ Future<void> main() async {
       id,
       code,
       identity,
+      config,
     );
     await deny(partner.run('revoke-invite $id'), 409);
     await owner.run('revoke-invite $id');
@@ -192,7 +194,7 @@ Future<void> main() async {
     await owner.run('archive $project');
     await deny(direct.run('review $next'));
     stdout.writeln(
-      'PASS  Organization and project administration, targeted invitations, independent verification, approval, key rewrap, nine configuration revisions, scoped grants, proposals, restart, revocation and archive',
+      'PASS  Organization and project administration, targeted invitations, independent verification, approval, key rewrap, nine configuration revisions, scoped grants, proposals, exports, deployment, encrypted reports, restart, revocation and archive',
     );
   } finally {
     for (final user in users) {

@@ -9,6 +9,7 @@ Future<String> configurationTest(
   String invite,
   String code,
   String identity,
+  Json config,
 ) async {
   Future<dynamic> perform(
     User user,
@@ -224,6 +225,7 @@ Future<String> configurationTest(
     409,
   );
   await deny(partner.run(read));
+  await deploymentTest(owner, member, set, env, invite, code, config);
   stdout.writeln('check-storage');
   check(stdin.readLineSync() == 'ok', 'Storage inspection');
   stdout.writeln('restart');

@@ -20,6 +20,15 @@ class ConfigPacketTest {
     }
 
     @Test
+    void requiresFullReadPermissionForExport() {
+        assertEquals(3, ConfigPacket.rights("config.read,export,secret.read").size());
+        for (String invalid : List.of("export", "config.read,export", "export,secret.read",
+                "config.read,export,secret.name")) {
+            assertThrows(BadRequestException.class, () -> ConfigPacket.rights(invalid));
+        }
+    }
+
+    @Test
     void rejectsMalformedPacketsBeforeSignatureVerification() {
         for (String invalid : List.of("", "null", "[]", "{\"value\":\"example\"}", "{} {}",
                 "{\"context\":[],\"context\":[],\"envelope\":{},\"signature\":{}}",

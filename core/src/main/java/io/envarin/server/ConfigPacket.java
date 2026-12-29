@@ -25,10 +25,12 @@ record ConfigPacket(List<String> context, String json, String digest) {
                     .maxStringLength(66000).build()).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final Set<String> RIGHTS = Set.of(
-            "config.read", "config.write", "secret.name", "secret.read", "secret.write");
+            "config.read", "config.write", "export", "secret.name", "secret.read", "secret.write");
 
     static List<String> rights(String value) {
         var items = List.of(value.split(",", -1));
+        if (items.contains("export") && !items.containsAll(List.of("config.read", "secret.read")))
+            throw new BadRequestException();
         if (!RIGHTS.containsAll(items) || !items.stream().distinct().sorted().toList().equals(items))
             throw new BadRequestException();
         return items;
@@ -43,11 +45,19 @@ record ConfigPacket(List<String> context, String json, String digest) {
         return node.textValue();
     }
 
-    static ConfigPacket verify(byte[] raw, String purpose, int count, JsonNode key) {
+    static JsonNode parse(byte[] raw) {
         if (raw == null || raw.length > 80000) throw new BadRequestException();
         try {
             var text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
-            var doc = JSON.readTree(text);
+            return JSON.readTree(text);
+        } catch (IOException e) {
+            throw new BadRequestException();
+        }
+    }
+
+    static ConfigPacket verify(byte[] raw, String purpose, int count, JsonNode key) {
+        try {
+            var doc = parse(raw);
             var context = new ArrayList<String>();
             var fields = doc.path("context");
             var envelope = doc.path("envelope");
@@ -58,7 +68,7 @@ record ConfigPacket(List<String> context, String json, String digest) {
                 context.add(field.textValue());
             }
             var kem = binary(envelope.path("encapsulation"), 1120, 1120);
-            var cipher = binary(envelope.path("ciphertext"), 17, 49152 + 16);
+            var cipher = binary(envelope.path("ciphertext"), 17, "report".equals(purpose) ? 17 : 49152 + 16);
             var signed = List.of(VERSION, purpose, context, kem, cipher);
             MemberProof.verify(key, doc.path("signature"), JSON.writeValueAsBytes(signed));
             return new ConfigPacket(context, doc.toString(),

@@ -19,14 +19,20 @@ def workspace(client, issuer, api, passwords):
     print("./scripts/connect.sh", issuer, api)
     for role in ROLES:
         print("lab-" + role, passwords["LAB_" + role.upper() + "_PASSWORD"])
-    input("Press Return here to destroy the disposable lab. ")
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / "lab-deployer.secret"
+        with path.open("x") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(passwords["LAB_DEPLOYER_SECRET"] + "\n")
+        print("Temporary lab-deployer client secret file:", path)
+        input("Press Return here to destroy the disposable lab. ")
 
 
 def test(client, issuer, api, passwords, restart, sql):
     binary = client / "target/release/envarin-device"
     with tempfile.TemporaryDirectory() as temp:
         identities = {}
-        for role in (*ROLES, "personal"):
+        for role in (*ROLES, "personal", "workload"):
             root, unlock = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
             directory = str(Path(temp) / role)
             membership.vault(binary, directory, root, unlock)
@@ -43,14 +49,16 @@ def test(client, issuer, api, passwords, restart, sql):
         with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, text=True,
                       env={**os.environ, "ENVARIN_POC_DEVICE": str(binary)}) as peer:
             try:
-                peer.stdin.write(json.dumps(dict(issuer=issuer, api=api, identities=identities)) + "\n")
+                peer.stdin.write(json.dumps(dict(issuer=issuer, api=api, identities=identities,
+                    deployer=passwords["LAB_DEPLOYER_SECRET"], publisher=passwords["LAB_PUBLISHER_SECRET"],
+                    cli=str(client / "apps/cli/bin/envarin.dart"))) + "\n")
                 peer.stdin.flush()
                 while True:
-                    if not select.select([peer.stdout], [], [], 55)[0]:
+                    if not select.select([peer.stdout], [], [], 100)[0]:
                         raise RuntimeError("Administration scenario timed out")
                     message = peer.stdout.readline().strip()
                     if message == "check-storage":
-                        for table in ("config_set", "config_revision", "config_grant", "config_proposal", "administration_event"):
+                        for table in ("config_set", "config_revision", "config_grant", "config_proposal", "config_release", "config_export", "report_challenge", "workload_report", "administration_event"):
                             counts = sql(f"""SELECT count(*), count(*) FILTER (WHERE row_to_json(t)::text ~
                                 'EnvLabPrivateTitle|LAB_QUEUE_HOST|LAB_QUEUE_SECRET|sampleBaseHost|sampleBaseSecret|sampleOnlyProposed')
                                 FROM {table} t""")

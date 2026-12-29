@@ -25,6 +25,8 @@ Follow the [administration walkthrough](administration.md) through `receive INVI
 
 A value prompt accepts one line. A blank line is a valid empty value. Use `override SET REV ENTRY ENV` to set a replacement, `exclude SET REV ENTRY ENV` to omit the entry and `inherit SET REV ENTRY ENV` to follow the base again. Use `base` in place of ENV for a base value change. Every successful edit advances the revision. Use the latest number for the next command.
 
+For exports and workload integration, continue with the [deployment walkthrough](deployment.md) at revision 4.
+
 ## Let a supplier replace a secret
 
 | Actor | Command | Expected result |
@@ -40,7 +42,7 @@ A value prompt accepts one line. A blank line is a valid empty value. Use `overr
 | Member | `read-set SET INVITE CODE --reveal` | Shows the host and token name. The token value remains absent |
 | Owner | `unshare SET INVITE` | Stops further access through this grant |
 
-Give the member SET and ENTRY separately before the proposal. Each share replaces all previous rights for that set and invitation. The other available rights are `config.write` and `secret.read`. A pure `secret.write` grant denies `read-set` altogether. Use `reject SET PROPOSAL` to decline a proposal without creating a revision.
+Give the member SET and ENTRY separately before the proposal. Each share replaces all previous rights for that set and invitation. Additional rights include `config.write`, `secret.read` and `export`. Export requires both read rights. A pure `secret.write` grant denies `read-set` altogether. Use `reject SET PROPOSAL` to decline a proposal without creating a revision.
 
 ## Check the result
 

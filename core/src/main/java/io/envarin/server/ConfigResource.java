@@ -12,6 +12,7 @@ import jakarta.ws.rs.core.Response;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Set;
 
 import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 
@@ -26,7 +27,7 @@ public class ConfigResource {
     @HeaderParam("X-Envarin-Relationship") List<String> selected;
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private record SetInfo(UUID id, UUID project, UUID holder, int revision, String digest) {}
+    record SetInfo(UUID id, UUID project, UUID holder, int revision, String digest) {}
     private record Access(ProvisionResource.Context context, UUID invitation) {
         JsonNode key(String role) {
             return ((JsonNode) context.data().get(role)).get("signing");
@@ -62,7 +63,7 @@ public class ConfigResource {
                 """,project,actor.membership());
     }
 
-    private SetInfo owned(UUID id, AdminDb.Actor actor) throws Exception {
+    SetInfo owned(UUID id, AdminDb.Actor actor) throws Exception {
         var set = lock(id);
         allow(set.holder().equals(actor.device()));
         owner(actor,set.project());
@@ -114,6 +115,39 @@ public class ConfigResource {
         owner(actor,project);
         return reply(db.rows("SELECT id,head FROM config_set WHERE project_id=? AND holder=? ORDER BY id",
                 project,actor.device()));
+    }
+
+    @POST @Path("{set}/exports/{version}/{env}/{format}/{source}")
+    public void exported(@PathParam("set") UUID id, @PathParam("version") int version,
+                         @PathParam("env") UUID env, @PathParam("format") String format,
+                         @PathParam("source") String source) throws Exception {
+        var actor = db.actor(selected);
+        boolean holder = "owner".equals(source);
+        var set = holder ? owned(id, actor) : lock(id);
+        allow(Set.of("shell","dotenv","docker","pod","ansible","json").contains(format));
+        if (!holder) {
+            var invite = AdminDb.id(source);
+            access(set,invite,actor,false);
+            live(set,invite,"export");
+            db.one("SELECT id FROM project_invite WHERE id=? AND environment_id=?",invite,env);
+        }
+        current(version == set.revision());
+        db.one("SELECT id FROM project_environment WHERE project_id=? AND id=?", set.project(),env);
+        UUID event = UUID.randomUUID();
+        db.update("""
+                INSERT INTO config_export(id,set_id,revision,environment_id,device_id,format)
+                VALUES (?,?,?,?,?,?)
+                """,event,id,version,env,actor.device(),format);
+        db.event(actor,"export-reported",event);
+    }
+
+    @GET @Path("{set}/exports")
+    public Response exports(@PathParam("set") UUID id) throws Exception {
+        owned(id,db.actor(selected));
+        return reply(db.rows("""
+                SELECT revision,environment_id,device_id,format,reported_at::text AS reported
+                FROM config_export WHERE set_id=? ORDER BY reported_at DESC LIMIT 100
+                """,id));
     }
 
     @GET @Path("{set}/history")
@@ -210,7 +244,7 @@ public class ConfigResource {
         return row;
     }
 
-    @GET @Path("{set}/grants/{invite}/{operation:read|config.write|secret.write}")
+    @GET @Path("{set}/grants/{invite}/{operation:read|export|config[.]write|secret[.]write}")
     public Response view(@PathParam("set") UUID id,@PathParam("invite") UUID invite,
                          @PathParam("operation") String operation) throws Exception {
         var actor=db.actor(selected);

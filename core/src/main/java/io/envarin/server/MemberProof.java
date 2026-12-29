@@ -43,6 +43,17 @@ record MemberProof(String fingerprint, String classicalPin, String pqPin, String
         return ordered;
     }
 
+    static String contactPin(JsonNode contact) throws IOException {
+        try {
+            require(contact.isObject() && contact.size() == 2);
+            var signing = keys(contact.path("signing"));
+            binary(contact.path("encryption"), 1216);
+            return digest(JSON.writeValueAsBytes(JSON.createArrayNode().add(signing).add(contact.get("encryption"))));
+        } catch (IllegalArgumentException ex) {
+            throw new jakarta.ws.rs.BadRequestException();
+        }
+    }
+
     static String digest(byte[] raw) {
         try {
             return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(raw));
