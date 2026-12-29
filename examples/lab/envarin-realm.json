@@ -1,0 +1,133 @@
+{
+  "realm": "envarin",
+  "enabled": true,
+  "sslRequired": "external",
+  "accessTokenLifespan": 300,
+  "registrationAllowed": false,
+  "clients": [
+    {
+      "clientId": "lab-publisher",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "publicClient": false,
+      "fullScopeAllowed": false,
+      "secret": "${LAB_PUBLISHER_SECRET}",
+      "defaultClientScopes": [
+        "basic",
+        "envarin.publish"
+      ],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "lab-deployer",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "publicClient": false,
+      "fullScopeAllowed": false,
+      "secret": "${LAB_DEPLOYER_SECRET}",
+      "defaultClientScopes": [
+        "basic",
+        "envarin.consume"
+      ],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "lab-other",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "publicClient": false,
+      "fullScopeAllowed": false,
+      "secret": "${LAB_OTHER_SECRET}",
+      "defaultClientScopes": [
+        "basic",
+        "other"
+      ],
+      "optionalClientScopes": []
+    }
+  ],
+  "clientScopes": [
+    {
+      "name": "envarin.publish",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "envarin-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "envarin-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "envarin.consume",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "envarin-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "envarin-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "name": "other",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "other-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "other-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "username": "service-account-lab-publisher",
+      "enabled": true,
+      "serviceAccountClientId": "lab-publisher"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "username": "service-account-lab-deployer",
+      "enabled": true,
+      "serviceAccountClientId": "lab-deployer"
+    }
+  ]
+}

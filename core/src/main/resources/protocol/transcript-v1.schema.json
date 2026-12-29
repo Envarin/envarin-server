@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:envarin:poc:transcript-v1",
+  "title": "Public restricted-grant transcript",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source",
+    "target",
+    "store",
+    "receipt"
+  ],
+  "properties": {
+    "source": {
+      "$ref": "#/$defs/enrollment"
+    },
+    "target": {
+      "$ref": "#/$defs/enrollment"
+    },
+    "store": {
+      "$ref": "#/$defs/store"
+    },
+    "receipt": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+      "x-byteLength": 32
+    }
+  },
+  "$defs": {
+    "content": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nonce",
+        "ciphertext"
+      ],
+      "properties": {
+        "nonce": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 12,
+          "maxItems": 12
+        },
+        "ciphertext": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$"
+        }
+      }
+    },
+    "directory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "identity",
+        "writer",
+        "approver",
+        "owner",
+        "deploy",
+        "developer"
+      ],
+      "properties": {
+        "identity": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 32
+        },
+        "writer": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 32
+        },
+        "approver": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 32
+        },
+        "owner": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 32
+        },
+        "deploy": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 1216
+        },
+        "developer": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 1216
+        }
+      }
+    },
+    "enrollment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "directory",
+        "certificate"
+      ],
+      "properties": {
+        "directory": {
+          "$ref": "#/$defs/directory"
+        },
+        "certificate": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 64
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "environment",
+        "entry",
+        "revision"
+      ],
+      "properties": {
+        "environment": {
+          "enum": [
+            "production",
+            "staging"
+          ]
+        },
+        "entry": {
+          "enum": [
+            "a",
+            "b"
+          ]
+        },
+        "revision": {
+          "enum": [
+            1,
+            2
+          ]
+        }
+      }
+    },
+    "wrappedKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "encapsulation",
+        "ciphertext"
+      ],
+      "properties": {
+        "encapsulation": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 1120
+        },
+        "ciphertext": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 48
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "encrypted",
+        "owner",
+        "recovery"
+      ],
+      "properties": {
+        "encrypted": {
+          "$ref": "#/$defs/content"
+        },
+        "owner": {
+          "$ref": "#/$defs/wrappedKey"
+        },
+        "recovery": {
+          "$ref": "#/$defs/wrappedKey"
+        }
+      }
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "name",
+        "value"
+      ],
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "name": {
+          "$ref": "#/$defs/field"
+        },
+        "value": {
+          "$ref": "#/$defs/field"
+        }
+      }
+    },
+    "revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "project",
+        "epoch",
+        "author",
+        "records"
+      ],
+      "properties": {
+        "profile": {
+          "const": "envarin.poc/1/xwing-hkdf256-aes256gcm-ed25519"
+        },
+        "project": {
+          "const": "demo-01"
+        },
+        "epoch": {
+          "const": 1
+        },
+        "author": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 32
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/record"
+          },
+          "minItems": 4,
+          "maxItems": 4
+        }
+      }
+    },
+    "grant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recipient",
+        "scope",
+        "name",
+        "value",
+        "comparison"
+      ],
+      "properties": {
+        "recipient": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 32
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "name": {
+          "$ref": "#/$defs/wrappedKey"
+        },
+        "value": {
+          "$ref": "#/$defs/wrappedKey"
+        },
+        "comparison": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "encapsulation",
+            "ciphertext"
+          ],
+          "properties": {
+            "encapsulation": {
+              "type": "string",
+              "contentEncoding": "base64",
+              "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+              "x-byteLength": 1120
+            },
+            "ciphertext": {
+              "type": "string",
+              "contentEncoding": "base64",
+              "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+              "x-byteLength": 17
+            }
+          }
+        }
+      }
+    },
+    "store": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "authored",
+        "approved",
+        "grant",
+        "provisioned"
+      ],
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "authored": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 64
+        },
+        "approved": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 64
+        },
+        "grant": {
+          "$ref": "#/$defs/grant"
+        },
+        "provisioned": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[a-zA-Z0-9+/]+={0,2}$",
+          "x-byteLength": 64
+        }
+      }
+    }
+  }
+}

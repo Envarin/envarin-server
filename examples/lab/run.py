@@ -1,0 +1,237 @@
+"""Loopback integration test. Uses an isolated Compose project and temporary service credentials."""
+import argparse
+import base64
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import secrets
+import select
+import socket
+import subprocess as sp
+import sys
+import time
+from urllib import error, parse, request
+from uuid import uuid4
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+PROJECT, ENVIRONMENT, SLOT, WRITER, READER = [str(uuid4()) for _ in range(5)]
+SOURCE = "e+53hpD++K53C+LOZysh0IBBT065zxLrH9Z1oD0j/vY="
+TARGET = "J7mKLVIaj9KhJKHbmtKHYKzlO5ix33Irl+qehRmw7qU="
+SECRETS = {name: secrets.token_urlsafe(32) for name in
+           ("LAB_DB_PASSWORD", "LAB_PUBLISHER_SECRET", "LAB_DEPLOYER_SECRET", "LAB_OTHER_SECRET")}
+LAB = "envarin-" + secrets.token_hex(6)
+HTTP = request.build_opener(request.ProxyHandler({}))
+
+
+def compose(*args, **kwargs):
+    return sp.run(["docker", "compose", "-p", LAB, "-f", str(HERE / "compose.yaml"), *args],
+                  cwd=HERE, env={**os.environ, **SECRETS}, check=True, **kwargs)
+
+
+def port(service, number):
+    value = compose("port", service, str(number), stdout=sp.PIPE, text=True).stdout.strip()
+    if not value.startswith("127.0.0.1:"):
+        raise RuntimeError("Lab port must be bound to loopback")
+    return int(value.split(":")[-1])
+
+
+def sql(query):
+    return compose("exec", "-T", "db", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
+                   "-U", "lab", "-d", "envarin", input=query, text=True, stdout=sp.PIPE).stdout.strip()
+
+
+def wait_for(url, status, process=None):
+    for _ in range(150):
+        if process and process.poll() is not None:
+            raise RuntimeError("Quarkus stopped during startup")
+        try:
+            with HTTP.open(url, timeout=2) as response:
+                if response.status == status:
+                    return
+        except error.HTTPError as ex:
+            if ex.code == status:
+                return
+        except (OSError, error.URLError):
+            pass
+        time.sleep(0.6)
+    raise RuntimeError("Local service did not become ready")
+
+
+def token(issuer, role):
+    form = parse.urlencode({"grant_type": "client_credentials", "client_id": "lab-" + role,
+                            "client_secret": SECRETS["LAB_" + role.upper() + "_SECRET"]})
+    with HTTP.open(issuer + "/protocol/openid-connect/token", form.encode(), timeout=10) as response:
+        return json.load(response)["access_token"]
+
+
+def provision(issuer, slot, source, target):
+    for value in (source, target):
+        if len(base64.b64decode(value, validate=True)) != 32:
+            raise ValueError("Invalid public pin")
+    # Only generated UUIDs, fixed loopback issuer and validated public pins enter this lab setup.
+    sql(f"""BEGIN;
+      INSERT INTO delivery_slot (id, project_id, environment_id, source_pin, target_pin)
+      VALUES ('{slot}', '{PROJECT}', '{ENVIRONMENT}', '{source}', '{target}');
+      INSERT INTO delivery_grant (slot_id, relationship_id, issuer, subject, client_id, action, expires_at)
+      VALUES ('{slot}', '{WRITER}', '{issuer}', '00000000-0000-4000-8000-000000000001',
+              'lab-publisher', 'publish', now()+interval '10 minutes'),
+             ('{slot}', '{READER}', '{issuer}', '00000000-0000-4000-8000-000000000002',
+              'lab-deployer', 'consume', now()+interval '10 minutes');
+      COMMIT;""")
+
+
+def exchange(url, bearer, relationship, data=None, expected=None):
+    headers = {"Content-Type": "application/json"}
+    if bearer:
+        headers["Authorization"] = "Bearer " + bearer
+    if relationship:
+        headers["X-Envarin-Relationship"] = relationship
+    req = request.Request(url, data, headers, method="PUT" if data is not None else "GET")
+    try:
+        response = HTTP.open(req, timeout=10)
+    except error.HTTPError as ex:
+        response = ex
+    with response:
+        if expected is not None and response.status != expected:
+            raise RuntimeError(f"{req.method} expected HTTP {expected}, received {response.status}")
+        if response.status == 200 and response.headers.get("Cache-Control") != "no-store":
+            raise RuntimeError("Expected no-store")
+        return response.status, response.read()
+
+
+def boundaries(issuer, url, restart):
+    writer, reader = token(issuer, "publisher"), token(issuer, "deployer")
+    body = (ROOT / "core/src/test/resources/protocol/transcript-v1.json").read_bytes()
+    exchange(url, None, READER, expected=401)
+    exchange(url, "invalid", READER, expected=401)
+    exchange(url, token(issuer, "other"), READER, expected=401)
+    exchange(url, reader, None, expected=400)
+    exchange(url, reader, READER, expected=403)
+    provision(issuer, SLOT, SOURCE, TARGET)
+    exchange(url, reader, READER, expected=404)
+    # Even granting consume in PostgreSQL cannot add a missing token scope.
+    sql(f"""INSERT INTO delivery_grant (slot_id, relationship_id, issuer, subject, client_id, action, expires_at)
+        SELECT slot_id, relationship_id, issuer, subject, client_id, 'consume', expires_at
+        FROM delivery_grant WHERE slot_id='{SLOT}' AND action='publish';""")
+    exchange(url, writer, WRITER, expected=403)
+    sql(f"DELETE FROM delivery_grant WHERE slot_id='{SLOT}' AND relationship_id='{WRITER}' AND action='consume';")
+    exchange(url, reader, READER, body, 403)
+    exchange(url, reader, WRITER, expected=403)
+    for identifier in (PROJECT, ENVIRONMENT, SLOT):
+        exchange(url.replace(identifier, str(uuid4())), reader, READER, expected=403)
+    exchange(url, writer, WRITER, b'{"value":"sample"}', 422)
+    exchange(url, writer, WRITER, body.replace(b"demo-01", b"demo-02"), 422)
+    exchange(url, writer, WRITER, b" " * 524289, 413)
+    wrong = str(uuid4())
+    provision(issuer, wrong, TARGET, SOURCE)
+    exchange(url.replace(SLOT, wrong), writer, WRITER, body, 422)
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: exchange(url, writer, WRITER, body)[0], range(2)))
+    if sorted(results) != [201, 409]:
+        raise RuntimeError(f"Concurrent publication returned {results}")
+    restart()
+    if exchange(url, reader, READER, expected=200)[1] != body:
+        raise RuntimeError("Stored transcript changed")
+    sql(f"UPDATE delivery_grant SET expires_at=now() WHERE slot_id='{SLOT}' AND action='publish';")
+    exchange(url, writer, WRITER, body, 403)
+    sql(f"UPDATE delivery_grant SET revoked_at=now() WHERE slot_id='{SLOT}' AND action='consume';")
+    exchange(url, reader, READER, expected=403)
+    if sql(f"SELECT count(*) FROM delivery_event WHERE slot_id='{SLOT}' AND outcome IN (200,201,409);") != "3":
+        raise RuntimeError("Missing delivery events")
+    print("PASS  Keycloak audience and scopes, grants, concurrent publish, restart, exact read and revocation")
+
+
+def fresh(client, issuer, url):
+    suffix = "dylib" if sys.platform == "darwin" else "so"
+    crypto = client / "packages/crypto"
+    sp.run(["cargo", "build", "--locked", "--release", "-p", "envarin-bridge"], cwd=client, check=True)
+    sp.run(["dart", "pub", "get", "--enforce-lockfile"], cwd=crypto, check=True)
+    library = client / f"target/release/libenvarin_bridge.{suffix}"
+    cmd = ["dart", f"--packages={crypto}/.dart_tool/package_config.json", str(HERE / "exchange.dart")]
+    with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, text=True,
+                  env={**os.environ, "ENVARIN_POC_LIBRARY": str(library)}) as peer:
+        try:
+            if not select.select([peer.stdout], [], [], 30)[0]:
+                raise RuntimeError("Timed out waiting for the enrollment pins")
+            source, target = json.loads(peer.stdout.readline())
+            slot = str(uuid4())
+            provision(issuer, slot, source, target)
+            settings = dict(issuer=issuer, url=url.replace(SLOT, slot), writer=WRITER, reader=READER,
+                            publisher=SECRETS["LAB_PUBLISHER_SECRET"], deployer=SECRETS["LAB_DEPLOYER_SECRET"])
+            output, _ = peer.communicate(json.dumps(settings) + "\n", timeout=30)
+            if peer.returncode != 0 or not output.startswith("PASS"):
+                raise RuntimeError("Dart exchange failed")
+            print(output.rstrip())
+        finally:
+            if peer.poll() is None:
+                peer.kill()
+
+
+def run(client):
+    server = None
+    try:
+        compose("up", "-d", "--wait", "--wait-timeout", "120")
+        issuer = f"http://127.0.0.1:{port('keycloak', 8080)}/realms/envarin"
+        wait_for(issuer + "/.well-known/openid-configuration", 200)
+        with socket.socket() as test:
+            test.bind(("127.0.0.1", 0))
+            api_port = test.getsockname()[1]
+        url = (f"http://127.0.0.1:{api_port}/v1/projects/{PROJECT}/environments/"
+               f"{ENVIRONMENT}/deliveries/{SLOT}")
+        runtime_password = secrets.token_urlsafe(32)
+        sql(f"CREATE ROLE delivery_api LOGIN PASSWORD '{runtime_password}';")
+        settings = {"ENVARIN_ISSUER": issuer, "QUARKUS_HTTP_PORT": str(api_port),
+                    "ENVARIN_JDBC_URL": f"jdbc:postgresql://127.0.0.1:{port('db', 5432)}/envarin",
+                    "ENVARIN_DB_USER": "delivery_api", "ENVARIN_DB_PASSWORD": runtime_password,
+                    "QUARKUS_FLYWAY_USERNAME": "lab", "QUARKUS_FLYWAY_PASSWORD": SECRETS["LAB_DB_PASSWORD"]}
+
+        def restart():
+            nonlocal server
+            stop(server)
+            server = sp.Popen(["java", "-jar", "target/quarkus-app/quarkus-run.jar"], cwd=ROOT,
+                              env={"PATH": os.environ["PATH"], **settings})
+            wait_for(url, 401, server)
+
+        restart()
+        # PostgreSQL requires UPDATE on at least one column for SELECT FOR SHARE.
+        # Allow only a harmless lock column on each policy table.
+        sql("""GRANT SELECT ON delivery_slot, delivery_grant, delivery TO delivery_api;
+               GRANT UPDATE (lock_marker) ON delivery_slot, delivery_grant TO delivery_api;
+               GRANT INSERT ON delivery, delivery_event TO delivery_api;""")
+        if sql("""SELECT has_table_privilege('delivery_api', 'delivery', 'UPDATE,DELETE')
+                  OR has_table_privilege('delivery_api', 'delivery_event', 'UPDATE,DELETE')
+                  OR has_column_privilege('delivery_api', 'delivery_grant', 'action', 'UPDATE')
+                  OR has_column_privilege('delivery_api', 'delivery_slot', 'source_pin', 'UPDATE');""") != "f":
+            raise RuntimeError("The runtime database role has excessive privileges")
+        # Drop migration credentials before starting the API used by the clients.
+        settings.pop("QUARKUS_FLYWAY_USERNAME")
+        settings.pop("QUARKUS_FLYWAY_PASSWORD")
+        settings["QUARKUS_FLYWAY_MIGRATE_AT_START"] = "false"
+        restart()
+        boundaries(issuer, url, restart)
+        if client:
+            fresh(client, issuer, url)
+    finally:
+        try:
+            stop(server)
+        finally:
+            compose("down", "-v", "--timeout", "5")
+
+
+def stop(server):
+    if server and server.poll() is None:
+        server.terminate()
+        try:
+            server.wait(timeout=20)
+        except sp.TimeoutExpired:
+            server.kill()
+            server.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--client", type=Path, help="Path to the public Envarin client checkout")
+    args = parser.parse_args()
+    run(args.client.resolve() if args.client else None)

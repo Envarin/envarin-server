@@ -1,9 +1,67 @@
 # Envarin Community server
 
-This repository will host the independently self-hostable Community backend. It will consume the public protocol from the Envarin client repository.
+This Java 21 proof of concept delivers a signed, encrypted test bundle from a publisher to a deployment account. Keycloak authenticates both machines. Quarkus checks the selected relationship and current PostgreSQL grants. The receiving Rust client verifies and decrypts locally.
 
-- `core/` holds the API, authorization and workflow logic.
-- `migrations/` holds database changes.
-- `distribution/`, `examples/` and `packaging/` support self-hosting with public dependencies and synthetic examples.
+**Synthetic data only.** The server accepts one fixed lab profile. The API has no general-purpose secret ingestion, user administration or recovery endpoint.
 
-No server is implemented yet. Community builds must work without private modules or vendor credentials.
+## Run locally
+
+Use a JDK 21, Python 3.12 and Docker with Compose v2 on macOS or Linux. The Maven wrapper downloads Maven and public dependencies. No other Envarin repository is needed for the build or the first test.
+
+```sh
+./mvnw verify
+python3 examples/lab/run.py
+```
+
+To also publish fresh ciphertext and decrypt it with the Dart/Rust client, install Dart and Rustup and point the runner at a trusted [public client checkout](https://github.com/Envarin/envarin/tree/38e1a9b7e4d24f7285578df94e8a354b038c30634d0eab4ac2a9a2cb2ed76e4f).
+
+```sh
+python3 examples/lab/run.py --client ../envarin
+```
+
+The [runner](examples/lab/run.py) starts PostgreSQL 17 and Keycloak in an isolated Compose project on random loopback ports. A local Quarkus process applies the [Flyway migration](migrations/V1__deliveries.sql). The runner restarts it without migration credentials before the client tests. The lab generates temporary passwords, imports a [development realm](examples/lab/envarin-realm.json) and uses a disposable database. It stops its processes and removes its Compose resources on exit. Docker administrators can inspect the development credentials. Use the lab only on a trusted host.
+
+The first test uses the frozen public exchange. It checks missing and invalid tokens, wrong audience, missing scope, relationship and route isolation, pin mismatch, malformed and oversized inputs, concurrent publication, a byte-exact read after a Quarkus restart and grant expiry and revocation with existing tokens. A warning about the deliberately incorrect audience is expected.
+
+The optional [Dart driver](examples/lab/exchange.dart) creates two in-memory peers in one process. It passes their public pins directly to the trusted provisioning harness. The two service accounts obtain independent tokens and exercise the real HTTP API. The receiver uses the original source pin and receipt held outside the API to verify the response. A successful run reports local decryption of revision 2.
+
+## Delivery API
+
+`/v1/projects/{project}/environments/{environment}/deliveries/{slot}`
+
+Use UUIDs for all three path parameters. Send an access token in `Authorization: Bearer <token>` and exactly one lowercase relationship UUID in `X-Envarin-Relationship`. A slot is a pre-authorized destination for one immutable bundle. There is no implicit relationship or grant.
+
+| Method | OAuth scope and current grant | Result |
+|---|---|---|
+| PUT | `envarin.publish` and `publish` | Send a JSON transcript, up to 512 KiB. Returns 201 on first publication and 409 for a second valid write. |
+| GET | `envarin.consume` and `consume` | Returns the original JSON bytes with `Cache-Control: no-store`, or 404 for an authorized empty slot. |
+
+A missing or invalid token yields 401. Invalid relationship selection yields 400. A failed grant or scope check yields 403 even for an unknown slot. The API rejects oversized bodies with 413 and invalid transcript evidence with 422.
+
+[Quarkus OIDC](https://quarkus.io/guides/security-oidc-bearer-token-authentication/) verifies RS256 access tokens against the configured issuer and `envarin-api` audience. The [resource](core/src/main/java/io/envarin/server/DeliveryResource.java) requires the exact issuer, subject, authorized client (`azp`), action, project, environment, slot and relationship. The database checks expiry, revocation and slot status on every request. A transaction holds shared locks through the decision and the event insert. Revocation takes effect for subsequent requests after commit. Already delivered copies and previously issued tokens have their own lifetimes.
+
+## Protocol boundary
+
+The [schema](core/src/main/resources/protocol/transcript-v1.schema.json) and [fixture](core/src/test/resources/protocol/transcript-v1.json) are copied unchanged from client commit [38e1a9b](https://github.com/Envarin/envarin/tree/38e1a9b7e4d24f7285578df94e8a354b038c30634d0eab4ac2a9a2cb2ed76e4f/protocol). Update them together with the pin checks and compatibility tests when adopting a new profile.
+
+The [Java verifier](core/src/main/java/io/envarin/server/Transcript.java) implements the closed [restricted-grant v1 encoding](https://github.com/Envarin/envarin/blob/38e1a9b7e4d24f7285578df94e8a354b038c30634d0eab4ac2a9a2cb2ed76e4f/protocol/wire.md). It checks both pinned identity fingerprints, five Ed25519 signatures, the store receipt, exact record order and the fixed grant scope. Only public evidence is checked. An authorized publisher could still submit unusable encrypted content. The recipient must authenticate the ciphertext and verify a separately trusted receipt.
+
+The signed synthetic store includes staging and production records together. The deployment receives the entire encrypted fixture, with decryption rights for one production revision and one comparison result. Slot authorization controls access to the whole bundle. The routing UUIDs are database metadata outside the signed profile. Real per-environment releases need signed routing context, independently distributed pins and checkpoints, and recipient-specific bundles. The separate dual-signature standby protocol is outside this API.
+
+## Configuration and trust assumptions
+
+See [application.properties](core/src/main/resources/application.properties) for settings. Run the packaged JVM application with `java -jar target/quarkus-app/quarkus-run.jar` after configuring the following variables.
+
+| Variable | Purpose |
+|---|---|
+| `ENVARIN_ISSUER` | Exact Keycloak realm issuer URL used for discovery and token verification |
+| `ENVARIN_JDBC_URL`, `ENVARIN_DB_USER`, `ENVARIN_DB_PASSWORD` | PostgreSQL request connection |
+| `QUARKUS_FLYWAY_USERNAME`, `QUARKUS_FLYWAY_PASSWORD` | Separate migration account for initial setup |
+| `QUARKUS_FLYWAY_MIGRATE_AT_START` | Set to `false` for the request process after migration |
+| `QUARKUS_HTTP_PORT` | HTTP port on loopback, default 8080 |
+
+The example uses [Keycloak realm import with environment placeholders](https://www.keycloak.org/server/importExport) and [Flyway](https://quarkus.io/guides/flyway). The trusted harness provisions slots and grants directly through SQL. The runtime role can read policy, insert and read deliveries and append events. A constrained marker column permits PostgreSQL row locking without permission to change grant fields. The application does not need Keycloak administrator credentials.
+
+The server sees public keys, signatures, test scope labels, relationship and service identifiers, timing, sizes and ciphertext. Operational events contain the selected route, actor, action and outcome. They cover processed grant decisions. Authentication failures and requests rejected before the resource method are outside that table. There is no external audit witness. A database administrator can still alter history.
+
+This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Interactive login, organization administration, delegated approval, persistent enrollment, production TLS, operator-resistant audit evidence and independent security review remain open.
