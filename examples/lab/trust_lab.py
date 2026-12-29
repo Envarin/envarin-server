@@ -35,9 +35,46 @@ def prepare(lease, client, home, issuer, api):
         return str(helper)
     helper=adapter("sim-quote",cmd)
     verifier=adapter("sim-verifier",[*cmd[:-1],"attestation_service.py","relay","/tmp/relay.json"])
+    # In the lab only, emulate three separate customer custodians on this host.
+    import governance as g
+    from uuid import uuid4
+    import time
+    def artifact(name):
+        return home/("trust.json."+name)
+    controller = home/"controller"
+    controller.mkdir(mode=0o700)
+    def fleet_policy(project, env, owner):
+        policy = [g.POLICY, project, env, owner, g.generate(home/"controller.pem"), "2"]
+        for i in range(2):
+            policy.extend([str(uuid4()), g.generate(home/f"admin{i}.pem")])
+        g.v.write(artifact("policy"), g.compact(policy))
+    lease.fleet_policy = fleet_policy
+
+    def fleet_permit(n):
+        p = g.load(artifact("policy"))
+        req = g.load(artifact(f"request{n}"))
+        if n:
+            stage = req["stages"][0][3]
+            observation = sp.check_output([cmd[0],"exec",container,"cat",f"/tmp/state/{stage}.health"])
+            g.v.write(home/(stage+".health"), observation)
+        proposal = g.propose(p, req, home, int(time.time()))
+        approvals = [g.approve(p, proposal, person, g.v.signing_key(home/f"admin{i}.pem"), int(time.time()))
+                     for i, person in enumerate(p[6::2])]
+        permit = g.release(p, proposal, approvals, g.v.signing_key(home/"controller.pem"), controller)
+        g.v.write(artifact(f"permit{n}"), g.compact(permit))
+        # Also challenge server-side quorum enforcement with a valid controller signature.
+        permit["approvals"] = approvals[:1]
+        permit["signature"] = g.v.b64(g.v.signing_key(home/"controller.pem").sign(
+            g.compact([g.RELEASE, permit["report"], permit["approvals"]])))
+        g.v.write(artifact(f"permit{n}.invalid"), g.compact(permit))
+    lease.fleet_permit = fleet_permit
+
     def install():
-        sp.run([*cmd[:-1],"test_service.py","install"],
-               input=(home/"trust.json.signed").read_bytes(),check=True,timeout=20)
+        data = dict(packet=g.load(artifact("signed")), governance=dict(
+            governance=g.load(artifact("policy")),authorization=g.load(artifact("permit0"))))
+        sp.run([*cmd[:-1],"-c","import json,sys,test_service;from pathlib import Path;"
+                "test_service.install(Path('/tmp'),**json.load(sys.stdin))"],
+               input=g.compact(data),check=True,timeout=20)
         sp.run([cmd[0],"exec","-d",container,"python","-B","attestation_service.py",
                 "serve","/tmp/server.json"],check=True,timeout=10)
     lease.install_ci=install

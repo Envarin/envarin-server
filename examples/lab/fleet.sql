@@ -31,6 +31,10 @@ BEGIN
     auth:=jsonb_build_object('actor','fleet-owner','stages',stages,'fields',jsonb_build_array(
         project_id_,env,plan,'rollout','group','baseline','1','2','5','60',(now_s-1)::text,(now_s+3600)::text));
     IF NOT fleet_record(env,plan,plan,'rollout',0,'owner',auth) THEN RAISE EXCEPTION 'fixture plan'; END IF;
+    UPDATE fleet_event SET evidence=evidence||'{"governance":[]}'::jsonb WHERE id=plan;
+    IF fleet_tick(plan)<>0 OR fleet_step(plan,gen_random_uuid(),'{}')<>0 OR fleet_step(plan,plan,'{}')<>0
+        THEN RAISE EXCEPTION 'unapproved wave'; END IF;
+    UPDATE fleet_event SET evidence=evidence-'governance' WHERE id=plan;
     PERFORM fleet_tick(plan);
     SELECT head INTO STRICT record_id FROM fleet_current WHERE rollout=plan AND released=1 AND reason='canary';
     UPDATE fleet_event SET recorded_us=recorded_us-61000000 WHERE id=record_id;

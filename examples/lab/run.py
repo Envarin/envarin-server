@@ -209,7 +209,7 @@ def run(client, interactive, workspace=False, lease=None):
                GRANT SELECT, INSERT, UPDATE(revoked_at) ON member_device TO delivery_api;
                GRANT SELECT ON secret_rotation, workload_trust, trust_current TO delivery_api;
                GRANT SELECT ON fleet_event,fleet_current,fleet_members TO delivery_api;
-               GRANT EXECUTE ON FUNCTION fleet_tick(uuid),fleet_record(uuid,uuid,uuid,text,int,text,jsonb) TO delivery_api;
+               GRANT EXECUTE ON FUNCTION fleet_tick(uuid), fleet_step(uuid,uuid,jsonb),fleet_record(uuid,uuid,uuid,text,int,text,jsonb) TO delivery_api;
                GRANT EXECUTE ON FUNCTION trust_sweep() TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(observed_at) ON trust_seen TO delivery_api;
                GRANT EXECUTE ON FUNCTION trust_append(jsonb,text) TO delivery_api;

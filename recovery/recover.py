@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline PostgreSQL backup and recovery for Envarin schema V17. Connection settings come from libpq."""
+"""Offline PostgreSQL backup and recovery for Envarin schema V18. Connection settings come from libpq."""
 import argparse
 import getpass
 import hashlib
@@ -20,7 +20,7 @@ change_policy change_reviewer config_change change_vote agent_job schema_pipelin
 schema_submission administration_event audit_reader audit_cursor audit_control audit_index access_review secret_rotation workload_trust fleet_event""".split()
 TRANSIENT = ["selected_identity", "selection_challenge", "quote_challenge", "trust_seen"]
 IDENTITIES = {"delivery_event": "id", "administration_event": "sequence", "change_policy": "version"}
-PROFILE = "envarin.poc/postgres-v17/1"
+PROFILE = "envarin.poc/postgres-v18/1"
 LIMIT = 45 * 1024 * 1024
 SETTINGS = """SET LOCAL search_path=pg_catalog,public;
 SET LOCAL TIME ZONE 'UTC';
@@ -92,7 +92,8 @@ STREAMS = """SELECT coalesce(jsonb_object_agg(project_id,frames),'{}') FROM
 (SELECT project_id,jsonb_agg(fields ORDER BY ordinal) AS frames
  FROM audit_stream GROUP BY project_id) streams"""
 SCHEMA = """SELECT array_agg(tablename::text ORDER BY tablename) FROM pg_tables
-WHERE schemaname='public' AND tablename<>'flyway_schema_history'"""
+WHERE to_regprocedure('public.fleet_step(uuid,uuid,jsonb)') IS NOT NULL
+AND schemaname='public' AND tablename<>'flyway_schema_history'"""
 
 
 def capture(execute):
@@ -100,7 +101,7 @@ def capture(execute):
     fields.extend([f"'streams',({STREAMS})", f"'schema',({SCHEMA})"])
     query = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n" + SETTINGS
     data = json.loads(execute(query + "SELECT jsonb_build_object(" + ",".join(fields) + "); COMMIT;"))
-    require(sorted(data.pop("schema")) == sorted(TABLES + TRANSIENT), "Unexpected database schema")
+    require(sorted(data.pop("schema") or []) == sorted(TABLES + TRANSIENT), "Unexpected database schema")
     streams = data.pop("streams")
     return data, streams
 
@@ -292,7 +293,7 @@ def restore(execute, state, streams, *, exercise=False):
     empty = " OR ".join(f"EXISTS (SELECT FROM {table})" for table in tables)
     query.append(f"""DO $$ BEGIN IF {empty} OR ({SCHEMA}) IS DISTINCT FROM
         ARRAY[{','.join(repr(t) for t in sorted(tables))}]::text[] THEN
-        RAISE EXCEPTION 'Need empty v17 target'; END IF; END $$;
+        RAISE EXCEPTION 'Need empty v18 target'; END IF; END $$;
         ALTER TABLE administration_event DISABLE TRIGGER project_audit;
         ALTER TABLE workload_trust DISABLE TRIGGER trust_guard;""")
     guarded = ("project_invite", "config_grant", "change_reviewer", "config_release", "schema_pipeline", "agent_job")

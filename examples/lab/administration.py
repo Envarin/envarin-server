@@ -192,6 +192,14 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                     elif message.startswith("bind-ci ") and lease and lease.attested_device:
                         peer.stdin.write(lease.bind_ci(message.split()[1])+"\n")
                         peer.stdin.flush()
+                    elif message.startswith("fleet-policy ") and lease and lease.attested_device:
+                        lease.fleet_policy(*message.split()[1:])
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message.startswith("fleet-permit ") and lease and lease.attested_device:
+                        lease.fleet_permit(int(message.split()[1]))
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
                     elif message in ("install-ci","advance-ci") and lease and lease.attested_device:
                         if message == "install-ci":
                             lease.install_ci()
@@ -258,9 +266,9 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                                 raise RuntimeError("Missing monitored services")
                             if sql("SELECT count(*) FROM workload_trust WHERE evidence->>'reason' IN ('stage','promote')")!="3":
                                 raise RuntimeError("Missing witnessed OS update")
-                            if sql("SELECT count(*) FROM fleet_event WHERE action='wave'")!="2":
+                            if sql("SELECT count(*) FROM fleet_event WHERE action='wave' AND evidence->'authorization'->>'signature' IS NOT NULL")!="2":
                                 raise RuntimeError("Missing witnessed waves")
-                            print("PASS  Canary first, staged batch, automatic pause, role isolation and stale control rejection")
+                            print("PASS  Signed controller waves, two admins, canary health, replay denial, automatic pause, role isolation and stale control rejection")
                             print("PASS  mTLS, signed CI baseline, measured OS promotion and retired baseline rejection")
                             print("PASS  Scheduled suspension and fresh proofs for CI, Agent and witness")
                         for table in ("agent_job", "schema_pipeline", "schema_submission", "config_revision", "config_change", "administration_event"):

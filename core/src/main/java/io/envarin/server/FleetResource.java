@@ -53,7 +53,7 @@ public class FleetResource {
 
     private static void verify(JsonNode key, String domain, JsonNode doc) throws Exception {
         var f = doc.path("fields");
-        require(f.isArray() && f.size()>=6 && f.size()<=44);
+        require(f.isArray() && f.size()>=6 && f.size()<=45);
         for (var item:f) require(item.isTextual() && !item.asText().isEmpty() && item.asText().length()<=1024);
         try {
             MemberProof.verify(key,doc.path("proof"),JSON.writeValueAsBytes(List.of(VERSION,domain,f)));
@@ -95,6 +95,48 @@ public class FleetResource {
         return reply(Map.of("group",g,"baseline",definition(baseline,"baseline"),"devices",devices));
     }
 
+    private Map<String,Object> pending(UUID plan,Owner owner) throws java.sql.SQLException {
+        return db.one("""
+            SELECT p.evidence::text AS doc,r.head,r.released,d.evidence->>'encryption' AS encryption
+            FROM fleet_current r JOIN fleet_event p ON p.id=r.rollout
+            JOIN project_environment e ON e.id=r.environment_id JOIN member_device d ON d.id=e.owner_device
+            WHERE r.environment_id=? AND r.rollout=? AND r.signer=? AND d.fingerprint=r.signer
+              AND r.action IN ('rollout','wave','resume') AND r.released<r.total
+              AND p.evidence->'governance' IS NOT NULL
+            """,env,plan,owner.pin());
+    }
+
+    @GET @Path("rollouts/{plan}/governance")
+    public Response request(@PathParam("plan") UUID plan) throws Exception {
+        var owner=owner();
+        var row=pending(plan,owner);
+        var doc=JSON.readTree((String)row.get("doc"));
+        var stages=JSON.createArrayNode();
+        for (var stage:doc.get("stages")) stages.add(stage.get("fields"));
+        return reply(Map.of("plan",doc.get("fields"),"proof",doc.get("proof"),"stages",stages,
+            "owner",Map.of("signing",owner.key(),"encryption",row.get("encryption")),
+            "head",row.get("head"),"released",row.get("released")));
+    }
+
+    @POST @Path("rollouts/{plan}/governance") @Consumes(APPLICATION_JSON)
+    public Response authorize(@PathParam("plan") UUID plan,byte[] raw) throws Exception {
+        var row=pending(plan,owner());
+        var permit=ConfigPacket.parse(raw,65536);
+        var doc=JSON.readTree((String)row.get("doc"));
+        var head=(UUID)row.get("head");
+        current(head.toString().equals(permit.path("report").path(3).asText()));
+        int through;
+        try {
+            through=WavePermit.verify(doc,permit,head,(int)row.get("released"),Instant.now().getEpochSecond());
+        } catch (IllegalArgumentException | java.security.GeneralSecurityException ex) {
+            throw new ForbiddenException();
+        }
+        int result=(int)db.one("SELECT fleet_step(?,?,?::jsonb) AS result",plan,head,permit.toString()).get("result");
+        // Preserve automatic pauses even if the fleet failed its live check during handoff.
+        if (result!=2) return Response.status(409).build();
+        return reply(Map.of("id",plan,"released",through));
+    }
+
     @GET @Path("rollouts/{plan}/stages/{target}")
     public Response stage(@PathParam("plan") UUID plan,@PathParam("target") UUID target) throws Exception {
         owner();
@@ -134,7 +176,7 @@ public class FleetResource {
         }
         var rollouts=db.rows("""
             SELECT rollout,head,action,reason,changed::text,policy->>4 AS group_id,policy->>5 AS baseline_id,
-                released,total,policy->>6 AS canaries,policy->>7 AS batch,policy->>8 AS soak,
+                released,total,jsonb_array_length(policy)=13+total AS governed,policy->>6 AS canaries,policy->>7 AS batch,policy->>8 AS soak,
                 policy->>9 AS timeout,policy->>10 AS starts,policy->>11 AS retires
             FROM fleet_current WHERE environment_id=? ORDER BY ordinal DESC
             """,env);
@@ -161,7 +203,11 @@ public class FleetResource {
     private void rollout(Owner owner,JsonNode doc) throws Exception {
         var f=doc.get("fields");
         var stages=doc.path("stages");
-        require(stages.isArray() && stages.size()>=1 && stages.size()<=32 && f.size()==12+stages.size());
+        require(stages.isArray() && stages.size()>=1 && stages.size()<=32 && f.size()==12+stages.size()+(doc.has("governance")?1:0));
+        if (doc.has("governance")) {
+            try { WavePermit.policy(doc.get("governance"),f,owner.pin()); }
+            catch (IllegalArgumentException | java.security.GeneralSecurityException ex) { throw new BadRequestException(); }
+        }
         var group=definition(AdminDb.id(f.get(4).asText()),"group").get("fields");
         var baseline=definition(AdminDb.id(f.get(5).asText()),"baseline").get("fields");
         require(group.size()==stages.size()+5);
@@ -195,7 +241,7 @@ public class FleetResource {
         verify(owner.key(),"fleet-v1",doc);
         var f=doc.get("fields");
         var action=f.get(3).asText();
-        require(doc.isObject() && doc.size()==(action.equals("rollout")?3:2)
+        require(doc.isObject() && doc.size()==(action.equals("rollout")?(doc.has("governance")?4:3):2)
                 && owner.project().toString().equals(f.get(0).asText()) && env.toString().equals(f.get(1).asText()));
         UUID id=AdminDb.id(f.get(2).asText()),plan=null;
         int released=0;

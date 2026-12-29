@@ -155,6 +155,11 @@ Future<void> pipelineTest(
     await owner.run(authorize(2));
     await deny(service.request('POST', path, data: packet), 409);
     if (config['lease']?['trust'] != null) {
+      stdout.writeln('fleet-policy $project $env $expected');
+      check(
+        stdin.readLineSync() == 'ok',
+        'Create local controller and independent admins',
+      );
       final keys = await monitor(
         config,
         owner,
@@ -199,6 +204,7 @@ Future<void> pipelineTest(
       );
       await deny(member.run('fleet-health $set $env'));
       final plan = trust['plan'];
+      await authorizeWave(owner, set, env, plan, trust['file'], 1);
       final paused = await fleetWait(owner, set, env, plan, 'pause');
       check(
         paused['released'] == 2 &&
@@ -384,11 +390,12 @@ Future<Map<String, String>> monitor(
       "fleet-group $set $env runners ${targets.join(',')}",
     );
     final run = await owner.run(
-      "fleet-rollout $set $env ${group['id']} ${baseline['id']} 1 1 0 25 ${now - 5} ${now + 900}",
+      "fleet-rollout $set $env ${group['id']} ${baseline['id']} 1 1 0 45 ${now - 5} ${now + 900} ${file.path}.policy",
     );
     final plan = run['id'];
     t['plan'] = plan;
     t['target'] = target;
+    await authorizeWave(owner, set, env, plan, file.path, 0);
     final canary = await fleetWait(owner, set, env, plan, 'wave');
     check(
       canary['released'] == 1 && canary['reason'] == 'canary',
@@ -411,6 +418,30 @@ Future<Map<String, String>> monitor(
   };
 }
 
+Future<void> authorizeWave(
+  User owner,
+  String set,
+  String env,
+  String plan,
+  String file,
+  int released,
+) async {
+  final request = await owner.run(
+    'fleet-request $set $env $plan $file.request$released',
+  );
+  check(
+    request['released'] == released,
+    'A governed wave must wait for a permit',
+  );
+  stdout.writeln('fleet-permit $released');
+  check(stdin.readLineSync() == 'ok', 'Independent health and quorum');
+  final action = 'fleet-authorize $set $env $plan $file.permit$released';
+  await deny(owner.run('$action.invalid'));
+  final wave = await owner.run(action);
+  check(wave['released'] == released + 1, 'Release exactly one device');
+  await deny(owner.run(action), 409);
+}
+
 Future<Json> fleetWait(
   User owner,
   String set,
@@ -418,7 +449,7 @@ Future<Json> fleetWait(
   String plan,
   String action,
 ) async {
-  for (int i = 0; i < 100; i++) {
+  for (int i = 0; i < 140; i++) {
     final health = await owner.run('fleet-health $set $env');
     final row = (health['rollouts'] as List).singleWhere(
       (r) => r['rollout'] == plan,

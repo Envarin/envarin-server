@@ -75,10 +75,27 @@ Future<void> main() async {
     return user;
   }
 
+  Future<User> reactivate(String role, String membership) async {
+    final user = await login(role);
+    final directory = Directory(user.local['directory']);
+    final proof = await user.session.prove(
+      membership,
+      directory,
+      'laptop',
+      user.local['unlock'],
+    );
+    user.admin.bind(
+      await user.session.select(membership, proof),
+      directory,
+      'laptop',
+    );
+    return user;
+  }
+
   try {
-    final owner = await login('owner');
-    final partner = await login('partner');
-    final member = await login('member');
+    var owner = await login('owner');
+    var partner = await login('partner');
+    var member = await login('member');
     final subject = (await member.run('account'))['subject'];
     final company = await owner.run(
       "organization Customer ${owner.local['directory']}",
@@ -215,6 +232,13 @@ Future<void> main() async {
     await agentRotationTest(owner, member, project, env, id, code, config);
     if (config['lease'] != null)
       await leasedDeployment(owner, project, env, config);
+    // The full TPM, wave timeout and restore exercises span a token lifetime.
+    // Log in again and prove the same enrolled devices before the long phase.
+    if (config['lease']?['trust'] != null) {
+      owner = await reactivate('owner', company['membership']);
+      partner = await reactivate('partner', vendor['membership']);
+      member = await reactivate('member', identity);
+    }
     await pipelineTest(owner, member, project, env, id, code, config);
     await deny(partner.run('revoke-invite $id'), 409);
     await owner.run('review-schedule $env organization enforced 1 1 $id');
