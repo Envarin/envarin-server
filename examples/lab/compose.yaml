@@ -20,6 +20,7 @@ services:
       LAB_OWNER_PASSWORD: ${LAB_OWNER_PASSWORD:?generate a temporary password}
       LAB_PARTNER_PASSWORD: ${LAB_PARTNER_PASSWORD:?generate a temporary password}
       LAB_MEMBER_PASSWORD: ${LAB_MEMBER_PASSWORD:?generate a temporary account password}
+      LAB_SCHEMA_SECRET: ${LAB_SCHEMA_SECRET:?generate a temporary schema client secret}
       LAB_PUBLISHER_SECRET: ${LAB_PUBLISHER_SECRET:?generate a temporary publisher secret}
       LAB_OTHER_SECRET: ${LAB_OTHER_SECRET:?generate a temporary client secret}
       LAB_DEPLOYER_SECRET: ${LAB_DEPLOYER_SECRET:?generate a temporary deployer secret}

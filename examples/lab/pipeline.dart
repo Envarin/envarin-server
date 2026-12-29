@@ -1,0 +1,227 @@
+part of 'administration.dart';
+
+Future<void> pipelineTest(
+  User owner,
+  User member,
+  String project,
+  String env,
+  String invite,
+  String code,
+  Json config,
+) async {
+  Future<dynamic> edit(String line) => owner.admin.run(
+    line.split(' '),
+    (prompt) => switch (prompt) {
+      'Set title: ' => 'PIPELINE_FIXTURE',
+      'Entry name: ' => 'PIPELINE_FIXTURE_TOKEN',
+      'New value: ' => 'samplePipelineToken',
+      'Commit message: ' => 'Review build contract',
+      'Device password: ' => owner.local['unlock'] as String,
+      _ => throw StateError('Unexpected prompt'),
+    },
+  );
+  final set = (await edit('set-new $project'))['set'];
+  final machine = config['identities']['pipeline'];
+  final dir = Directory(machine['directory']);
+  final pub = '${dir.path}/pipeline.json';
+  final pin = await Workload(dir, 'laptop', machine['unlock']).publicKey(pub);
+  const subject = '00000000-0000-4000-8000-000000000006';
+  const client = 'lab-schema';
+  final schema = File('${dir.path}/contract.json');
+  final contract = <String, dynamic>{
+    'schemaVersion': 1,
+    'application': 'fixture-pipeline',
+    'variables': <String, dynamic>{
+      'PIPELINE_FIXTURE_TOKEN': {
+        'type': 'string',
+        'secret': true,
+        'required': true,
+        'minLength': 10,
+      },
+    },
+  };
+  final build = 'a' * 40;
+  String authorize(int rev) =>
+      'ci-authorize $set $rev $env $client $subject $pin $pub';
+  await deny(member.run(authorize(1)));
+  final grant = await owner.run(authorize(1));
+  final expected = grant['owner'];
+  Future<Json> submit(
+    int expectedExit, {
+    String? ownerPin,
+    int? revision,
+  }) async {
+    schema.writeAsStringSync(jsonEncode(contract));
+    final process = await Process.start(
+      Platform.resolvedExecutable,
+      [
+        config['cli'],
+        'ci',
+        'submit',
+        dir.path,
+        'laptop',
+        config['issuer'],
+        config['api'],
+        client,
+        set,
+        env,
+        ownerPin ?? expected,
+        build,
+        schema.path,
+        if (revision != null) ...['--revision', revision.toString()],
+      ],
+      environment: {
+        'ENVARIN_POC_DEVICE': Platform.environment['ENVARIN_POC_DEVICE']!,
+      },
+      includeParentEnvironment: false,
+    );
+    final output = process.stdout.transform(utf8.decoder).join();
+    final errors = process.stderr.transform(utf8.decoder).join();
+    process.stdin.writeln(machine['unlock']);
+    process.stdin.writeln(config['schema']);
+    await process.stdin.close();
+    final status = await process.exitCode;
+    final text = await output, diagnostics = await errors;
+    check(status == expectedExit, 'CI exit $status, expected $expectedExit');
+    for (final value in [
+      'PIPELINE_FIXTURE',
+      'samplePipeline',
+      'fixture-pipeline',
+      machine['unlock'],
+      config['schema'],
+    ]) {
+      check(
+        !text.contains(value) && !diagnostics.contains(value),
+        'Sanitized CI logs',
+      );
+    }
+    if (status == 1) {
+      check(text.isEmpty, 'No receipt on failure');
+      return {};
+    }
+    final report = jsonDecode(text) as Json;
+    check(
+      report['build'] == build &&
+          report['receipt'] != null &&
+          diagnostics.isEmpty,
+      'CI receipt',
+    );
+    return report;
+  }
+
+  String evidence(Json report) =>
+      "${report['submission']} ${report['receipt']}";
+  final issuer = Uri.parse(config['issuer']), api = Uri.parse(config['api']);
+  final service = await Workload.login(issuer, api, client, config['schema']);
+  final wrong = await Workload.login(
+    issuer,
+    api,
+    'lab-deployer',
+    config['deployer'],
+  );
+  final path = '/v1/ci/sets/$set/environments/$env';
+  try {
+    await deny(wrong.request('GET', path));
+    await deny(service.request('GET', '/v1/sets/$set', relationship: env));
+    await deny(
+      service.request('GET', '/v1/ci/sets/$set/submissions', relationship: env),
+    );
+    await deny(
+      service.request('GET', '/v1/ci/sets/$set/environments/$project'),
+    );
+    await submit(1, ownerPin: 'wrong');
+    final initial = await submit(2);
+    check(initial['compatibility'] == 'initial', 'First submission');
+    await deny(member.run('ci-review $set ${evidence(initial)}'));
+    await deny(owner.run("ci-review $set ${initial['submission']} wrong"), 0);
+    final preview = await owner.run('ci-review $set ${evidence(initial)}');
+    check(
+      !preview['preview']['ready'] && preview['build'] == build,
+      'Private owner preview',
+    );
+    final material = await owner.admin.api(
+      'GET',
+      "ci/sets/$set/submissions/${initial['submission']}",
+    );
+    final packet = material['packet'] as Json;
+    await deny(service.request('POST', path, data: packet), 409);
+    final altered = jsonDecode(jsonEncode(packet)) as Json;
+    altered['context'][3] = 'b' * 40;
+    await deny(service.request('POST', path, data: altered));
+    await owner.run('ci-apply $set 1 ${evidence(initial)}');
+    await submit(1);
+    await owner.run(authorize(2));
+    await deny(service.request('POST', path, data: packet), 409);
+    final blocked = await submit(4);
+    check(blocked['status'] == 'blocked', 'Missing required deployment input');
+    await edit('entry $set 2 secret $env');
+    await owner.run(authorize(3));
+    await submit(1, revision: 2);
+    final ready = await submit(0, revision: 3);
+    check(
+      ready['status'] == 'ready' && ready['revision'] == '3',
+      'Current approved schema',
+    );
+    final rule = contract['variables']['PIPELINE_FIXTURE_TOKEN'];
+    rule['secret'] = false;
+    final weak = await submit(3);
+    await deny(
+      owner.run('ci-apply $set 3 ${evidence(weak)} --accept-breaking'),
+      0,
+    );
+    rule['secret'] = true;
+    rule['minLength'] = 11;
+    final breaking = await submit(3);
+    final review = await owner.run('ci-review $set ${evidence(breaking)}');
+    check(
+      review['changes'].single == 'length' && review['preview']['ready'],
+      'Breaking even though current value passes',
+    );
+    await deny(owner.run('ci-apply $set 3 ${evidence(breaking)}'), 0);
+    rule['minLength'] = 10;
+    contract['variables']['PIPELINE_FIXTURE_OPTIONAL'] = {
+      'type': 'boolean',
+      'default': true,
+    };
+    final changed = await submit(2);
+    check(
+      changed['compatibility'] == 'compatible',
+      'Compatible change still needs publication',
+    );
+    await owner.run('policy $env approval 1 $set');
+    final pending = await edit('ci-apply $set 3 ${evidence(changed)}');
+    final id = pending['change'];
+    check(
+      pending['status'] == 'pending' &&
+          (await owner.run('readiness $set $env'))['revision'] == 3,
+      'CI respects approvals',
+    );
+    await deny(owner.run('publish-change $set $id'), 409);
+    final decision = await member.run('review-change $invite $code $id');
+    await member.run(
+      "vote-change $invite $code $id ${decision['receipt']} approve",
+    );
+    await owner.run('publish-change $set $id');
+    await submit(1);
+    final current = await owner.run(authorize(4));
+    await submit(0);
+    check(
+      (await owner.run('ci-grants $set') as List)
+              .where((g) => g['current'])
+              .length ==
+          1,
+      'Only one current grant',
+    );
+    check(
+      (await owner.run('ci-submissions $set') as List).length == 7,
+      'Submissions recorded once',
+    );
+    await owner.run("ci-revoke $set ${current['grant']}");
+    await submit(1);
+    stdout.writeln('check-pipeline');
+    check(stdin.readLineSync() == 'ok', 'Pipeline storage');
+  } finally {
+    service.close();
+    wrong.close();
+  }
+}

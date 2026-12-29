@@ -55,6 +55,10 @@ Follow the [approval walkthrough](examples/lab/changes.md) for per-environment r
 
 Follow the [schema walkthrough](examples/lab/schemas.md) to import application requirements and tighten limits by project and environment. The owner device validates the resolved snapshot. The server verifies the signed decision against the encrypted revision before accepting a new release.
 
+## CI/CD schema submissions
+
+Follow the [pipeline walkthrough](examples/lab/pipeline.md) for a dedicated Keycloak service account, encrypted build submissions, compatibility checks, owner approval and deployment readiness. The lab includes a separate lab-schema service identity.
+
 ## Workload releases and verification
 
 Follow the [deployment walkthrough](examples/lab/deployment.md) for exports, environment injection and private reports. The [release API](core/src/main/java/io/envarin/server/ReleaseResource.java) uses a dedicated Keycloak service account and a separately pinned workload key. [Flyway V5](migrations/V5__configuration_releases.sql) stores encrypted releases, one-use challenges, encrypted reports and export metadata. The server sees scope IDs and times. The owner checks signatures and opens the results locally. The earlier delivery fixture below remains a separate interoperability test.

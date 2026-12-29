@@ -81,6 +81,23 @@
         "envarin.publish"
       ],
       "optionalClientScopes": []
+    },
+    {
+      "clientId": "lab-schema",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "publicClient": false,
+      "fullScopeAllowed": false,
+      "secret": "${LAB_SCHEMA_SECRET}",
+      "defaultClientScopes": [
+        "basic",
+        "envarin.schema"
+      ],
+      "optionalClientScopes": []
     }
   ],
   "clientScopes": [
@@ -165,6 +182,25 @@
           }
         }
       ]
+    },
+    {
+      "name": "envarin.schema",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "envarin-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "envarin-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -227,6 +263,12 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "username": "service-account-lab-schema",
+      "enabled": true,
+      "serviceAccountClientId": "lab-schema"
     }
   ]
 }
