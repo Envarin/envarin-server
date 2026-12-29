@@ -308,6 +308,8 @@ Future<void> agentTest(
     service,
     set,
     binding,
+    env,
+    expected,
   );
   await owner.run('policy $env approval 1 $set');
   final validation = await edit('agent-add $set 10 $env $identity');

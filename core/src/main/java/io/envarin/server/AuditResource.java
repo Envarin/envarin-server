@@ -78,6 +78,77 @@ public class AuditResource {
                 """,project)));
     }
 
+    private JsonNode authority(UUID env) throws Exception {
+        var actor=owner();
+        var row=db.one("""
+                SELECT d.evidence::text AS contact FROM project_environment e
+                JOIN member_device d ON d.id=e.owner_device
+                WHERE e.project_id=? AND e.id=? AND e.owner_device=?
+                """,project,env,actor.device());
+        return JSON.readTree((String)row.get("contact"));
+    }
+
+    private Map<String,Object> retention(UUID env) throws Exception {
+        var state=db.one("""
+                SELECT previous,days,array_to_json(holds)::text AS holds,expired
+                FROM audit_retention WHERE project_id=? AND environment_id=?
+                """,project,env);
+        state.put("holds",JSON.readTree((String)state.get("holds")));
+        return state;
+    }
+
+    @GET @Path("retention/{env}")
+    public Response inspectRetention(@PathParam("env") UUID env) throws Exception {
+        authority(env);
+        return reply(retention(env));
+    }
+
+    @POST @Path("retention/{env}") @Consumes(APPLICATION_JSON)
+    public Response decide(@PathParam("env") UUID env, byte[] raw) throws Exception {
+        var contact=authority(env);
+        var doc=ConfigPacket.parse(raw,16384);
+        var fields=doc.path("fields");
+        if (doc.size()!=1 || !fields.isArray() || fields.size()!=17) throw new BadRequestException();
+        for (var field:fields)
+            if (!field.isTextual() || !field.textValue().matches("[a-zA-Z0-9+./=_-]{1,4500}"))
+                throw new BadRequestException();
+        var f=new ArrayList<String>();
+        fields.forEach(node -> f.add(node.textValue()));
+        if (!"envarin.poc/retention-v1".equals(f.get(0)) || !project.toString().equals(f.get(1))
+                || !env.toString().equals(f.get(2)) || !f.get(7).matches("[1-9][0-9]{0,10}"))
+            throw new BadRequestException();
+        if (!f.get(3).equals("-")) AdminDb.id(f.get(3));
+        AdminDb.id(f.get(4));
+        switch (f.get(5)) {
+            case "policy" -> {
+                if (!f.get(6).matches("[1-9][0-9]{0,4}")) throw new BadRequestException();
+            }
+            case "hold" -> {
+                if (!f.get(6).equals("-")) throw new BadRequestException();
+            }
+            case "release" -> AdminDb.id(f.get(6));
+            case "expire" -> {
+                if (!f.get(6).matches("[1-9][0-9]{0,2}") || !f.get(8).matches("[1-9][0-9]{0,8}")
+                        || !f.get(9).matches("[0-9a-f]{64}") || !f.get(10).matches("[A-Za-z0-9+/]{43}=")
+                        || !f.get(11).matches("[0-9a-f]{64}")) throw new BadRequestException();
+            }
+            default -> throw new BadRequestException();
+        }
+        var key=contact.path("signing");
+        if (!f.get(12).equals(key.path("ed25519").textValue())
+                || !f.get(13).equals(key.path("ml_dsa_65").textValue())
+                || !f.get(14).equals(contact.path("encryption").textValue())) throw new ForbiddenException();
+        try {
+            var signatures=JSON.createObjectNode().put("ed25519",f.get(15)).put("ml_dsa_65",f.get(16));
+            MemberProof.verify(key,signatures,JSON.writeValueAsBytes(f.subList(0,15)));
+        } catch (IllegalArgumentException ex) {
+            throw new ForbiddenException();
+        }
+        if (!Boolean.TRUE.equals(db.one("SELECT audit_decide(?::jsonb) AS ok",fields.toString()).get("ok")))
+            throw new ClientErrorException(409);
+        return reply(retention(env));
+    }
+
     private UUID reader() throws Exception {
         if (!(token.getClaim("scope") instanceof String scope)
                 || !Arrays.asList(scope.split(" ")).contains("envarin.audit")) throw new ForbiddenException();
@@ -110,8 +181,8 @@ public class AuditResource {
         if (through==0) through=height;
         var rows=new ArrayList<JsonNode>();
         for (var row:db.rows("""
-                SELECT array_to_json(fields)::text AS frame FROM audit_feed
-                WHERE project_id=? AND ordinal>? AND ordinal<=? ORDER BY ordinal LIMIT 128
+                SELECT array_to_json(fields)::text AS frame FROM audit_stream
+                WHERE project_id=? AND ordinal>? AND ordinal<=? ORDER BY ordinal LIMIT 32
                 """,project,after,through)) {
             rows.add(JSON.readTree((String)row.get("frame")));
         }

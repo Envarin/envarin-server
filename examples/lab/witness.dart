@@ -15,6 +15,8 @@ Future<TestWitness> startWitness(
   Connection ci,
   String set,
   String binding,
+  String env,
+  String ownerPin,
 ) async {
   final identity = config['identities']['witness'];
   final dir = identity['directory'];
@@ -91,6 +93,7 @@ Future<TestWitness> startWitness(
     ...assignment,
     anchor['height'].toString(),
     anchor['root'],
+    ownerPin,
   ], 0);
   final pin = setup['pin'] as String;
   final archive = File("$dir/${setup['archive']}");
@@ -162,6 +165,130 @@ Future<TestWitness> startWitness(
   check(stdin.readLineSync() == 'ok', 'Restore threshold fixture');
   await observe(0);
   await verify(prior.path, 2, previous: archive.path);
+  final scope = '$project $env';
+  final policy = 'audit-retention $scope';
+  final other = (await owner.run('environment $project AuditIsolation'))['id'];
+  stdout.writeln('age-events $env $other');
+  check(stdin.readLineSync() == 'ok', 'Synthetic aging');
+  await deny(member.run('$policy 7'));
+  await deny(member.run('audit-hold $scope'));
+  check((await owner.run(policy))['days'] == null, 'Default retain forever');
+  await deny(owner.run('$policy 0'), 0);
+  await owner.run('$policy 7');
+  await deny(owner.run('$policy 6'), 409);
+  await observe(0);
+  final frozen = await archive.copy('$dir/frozen.jsonl');
+  final expire = 'audit-expire $scope ${frozen.path} $pin';
+  await deny(member.run(expire));
+  await deny(owner.run('audit-expire $scope ${frozen.path} $ownerPin'), 0);
+  final peer = await Participant.vault(
+    LabRole.member,
+    'project',
+    Directory(owner.local['directory']),
+    'laptop',
+    [owner.local['unlock']],
+  );
+  final Json pending;
+  try {
+    pending = await peer.request('audit_decide', {
+      'id': newIdentifier(),
+      'project': project,
+      'env': env,
+      'action': 'expire',
+      'arg': '-',
+      'previous': (await owner.run(policy))['previous'],
+      'archive': frozen.path,
+      'pin': pin,
+    }) as Json;
+  } finally {
+    await peer.close();
+  }
+  final route = 'audit/$project/retention/$env';
+  final modified = jsonDecode(jsonEncode(pending)) as Json;
+  modified['fields'][6] = '3';
+  await deny(owner.admin.api('POST', route, modified));
+  stdout.writeln('alter-expiring');
+  check(
+    stdin.readLineSync() == 'ok',
+    'Change eligible source after authorization',
+  );
+  await deny(owner.admin.api('POST', route, pending), 409);
+  stdout.writeln('restore-expiring');
+  check(
+    stdin.readLineSync() == 'ok',
+    'Manifest mismatch rolls back all source removals',
+  );
+  await observe(0);
+  final hold1 = (await owner.run('audit-hold $scope'))['previous'];
+  final hold2 = (await owner.run('audit-hold $scope'))['previous'];
+  await deny(owner.admin.api('POST', route, pending), 409);
+  await deny(owner.run('audit-release $project $other $hold1'), 409);
+  await owner.run('audit-release $scope $hold1');
+  await deny(owner.run('audit-release $scope $hold1'), 409);
+  await observe(0);
+  final held = await archive.copy('$dir/held.jsonl');
+  await deny(owner.run('audit-expire $scope ${held.path} $pin'), 0);
+  check(
+    (await owner.run(policy))['holds'].single == hold2,
+    'Independent holds',
+  );
+  await owner.run('audit-release $scope $hold2');
+  await deny(owner.admin.api('POST', route, pending), 409);
+  await deny(owner.run(expire), 0);
+  await observe(0);
+  final segment = await archive.copy('$dir/segment.jsonl');
+  final state = await owner.run('audit-expire $scope ${segment.path} $pin');
+  final decision = state['previous'];
+  check(
+    state['expired'] == 2 && state['holds'].isEmpty,
+    'Only eligible records expired',
+  );
+  check(
+    (await owner.run('audit-retention $project $other'))['expired'] == 0,
+    'Environment isolation',
+  );
+  stdout.writeln('check-expiration');
+  check(stdin.readLineSync() == 'ok', 'Sources expired');
+  await observe(0);
+  await verify(archive.path, 0, previous: frozen.path);
+  await verify(segment.path, 2, previous: archive.path);
+  Future<Json> checkSegment(String path, int expected) => invoke(
+    ['audit-verify', project, archive.path, pin, '300', path, pin, decision],
+    expected,
+    offline: true,
+  );
+  final saved = File("${owner.local['directory']}/${state['archive']}");
+  check(saved.path.endsWith('/retained-$decision.jsonl'), 'Owner archive ID');
+  final report = await checkSegment(saved.path, 0);
+  check(
+    report['authorizedExpirations'] == 2 &&
+        report['verifiedSegment'] == decision &&
+        report['coverage'] == 'commitments-only-for-expired',
+    'Authorized loss and exact archive',
+  );
+  stdout.writeln('alter-expiration');
+  check(stdin.readLineSync() == 'ok', 'Change retained proof');
+  final intact = await archive.readAsString();
+  await observe(2);
+  check(
+    await archive.readAsString() == intact,
+    'Reject tampered compact proof',
+  );
+  stdout.writeln('restore-expiration');
+  check(stdin.readLineSync() == 'ok', 'Restore retained proof');
+  await observe(0);
+  await checkSegment(segment.path, 0);
+  await checkSegment(frozen.path, 2);
+  await checkSegment(detached.path, 2);
+  await checkSegment('$dir/absent', 1);
+  final current = await archive.readAsLines();
+  final index = current.indexWhere((l) => l.startsWith('["expired"'));
+  final compact = jsonDecode(current[index]) as List;
+  compact[5] = other;
+  current[index] = jsonEncode(compact);
+  await changed.writeAsString('${current.join("\n")}\n');
+  await verify(changed.path, 2);
+  await deny(owner.run('audit-expire $scope ${archive.path} $pin'), 0);
   return (
     pin: pin,
     path: archive.path,

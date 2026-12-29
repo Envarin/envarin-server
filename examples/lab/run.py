@@ -207,7 +207,8 @@ def run(client, interactive, workspace=False):
                GRANT SELECT, UPDATE(lock_marker) ON membership, organization TO delivery_api;
                GRANT SELECT, INSERT, UPDATE, DELETE ON selection_challenge, selected_identity TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(revoked_at) ON member_device TO delivery_api;
-               GRANT SELECT ON audit_cursor, audit_feed TO delivery_api;
+               GRANT SELECT ON audit_cursor, audit_stream, audit_retention TO delivery_api;
+               GRANT EXECUTE ON FUNCTION audit_decide(jsonb) TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(revoked_at) ON audit_reader TO delivery_api;
                GRANT INSERT ON membership, organization, administration_event TO delivery_api;
                GRANT UPDATE(suspended_at) ON membership TO delivery_api;
@@ -232,6 +233,8 @@ def run(client, interactive, workspace=False):
                GRANT UPDATE(state) ON config_change TO delivery_api;
                GRANT UPDATE(removed_at) ON change_reviewer TO delivery_api;""")
         if sql("""SELECT has_table_privilege('delivery_api', 'delivery', 'UPDATE,DELETE')
+                  OR has_table_privilege('delivery_api','administration_event','UPDATE,DELETE')
+                  OR has_table_privilege('delivery_api','audit_control','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','audit_index','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','audit_cursor','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api', 'delivery_event', 'UPDATE,DELETE')

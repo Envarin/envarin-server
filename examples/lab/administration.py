@@ -6,6 +6,7 @@ import select
 import secrets
 import subprocess as sp
 import tempfile
+from uuid import UUID
 
 import membership
 
@@ -91,6 +92,37 @@ def test(client, issuer, api, passwords, restart, sql):
                             policy_id = int(sql("SELECT min(version) FROM change_policy WHERE approvals=1 AND internal_min=0"))
                         count = 2 if message == "alter-threshold" else 1
                         sql(f"UPDATE change_policy SET approvals={count} WHERE version={policy_id}")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message.startswith("age-events "):
+                        _, env, other = message.split()
+                        # New synthetic events, never rewrite an observed timestamp.
+                        sql(f"""INSERT INTO administration_event(happened_at,issuer,subject,action,resource_id)
+                            SELECT clock_timestamp()-interval '10 days','fixture','aged','seed',id
+                            FROM project_environment CROSS JOIN generate_series(1,2)
+                            WHERE id IN ('{UUID(env)}','{UUID(other)}')""")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message in ("alter-expiring", "restore-expiring"):
+                        if message == "alter-expiring":
+                            sql("UPDATE administration_event SET subject='changed' WHERE subject='aged'")
+                        else:
+                            if sql("SELECT count(*) FROM administration_event WHERE subject='changed'") != "4" or \
+                                    sql("SELECT count(*) FROM audit_control WHERE fields[6]='expire'") != "0":
+                                raise RuntimeError("Manifest mismatch left partial changes")
+                            sql("UPDATE administration_event SET subject='aged' WHERE subject='changed'")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message in ("alter-expiration", "restore-expiration"):
+                        delta = 1 if message == "alter-expiration" else -1
+                        sql(f"UPDATE audit_index SET original_time=original_time+({delta}) WHERE expired_by IS NOT NULL")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message == "check-expiration":
+                        if sql("SELECT count(*) FROM administration_event WHERE subject='aged'") != "2" or \
+                                sql("SELECT count(*) FROM audit_index WHERE source_id IS NULL") != "2":
+                            raise RuntimeError("Incorrect source expiration")
+                        print("PASS  Signed retention, overlapping holds, authorized expiration and environment isolation")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
                     elif message == "check-pipeline":

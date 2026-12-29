@@ -57,7 +57,7 @@ Follow the [schema walkthrough](examples/lab/schemas.md) to import application r
 
 ## Independent audit witnessing
 
-Follow the [witness walkthrough](examples/lab/audit.md) to grant a separate observer access to a project stream, retain signed history and verify continuity offline.
+Follow the [witness walkthrough](examples/lab/audit.md) to grant a separate observer access to a project stream, retain signed history and verify continuity offline. The [retention lab](examples/lab/audit.md#retention-and-legal-holds) exercises signed per-environment policies, holds, expiration and archive checks.
 
 ## Customer-operated Agent
 
@@ -112,4 +112,4 @@ The example uses [Keycloak realm import with environment placeholders](https://w
 
 The server sees public keys, signatures, test scope labels, relationship and service identifiers, timing, sizes and ciphertext. Operational events contain the selected route, actor, action and outcome. They cover processed grant decisions. Authentication failures and requests rejected before the resource method are outside that table. The project audit witness covers project administration events. Standalone delivery-slot events remain outside this stream.
 
-This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Delegated approval, hardware attestation, production TLS, authorized audit retention and independent security review remain open.
+This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Delegated approval, hardware attestation, production TLS, backup expiry, restore reconciliation and independent security review remain open.
