@@ -23,6 +23,8 @@ public class ReleaseResource {
     @Inject AdminDb db;
     @Inject org.eclipse.microprofile.jwt.JsonWebToken token;
     @Inject ConfigResource sets;
+    @Inject WorkloadTrust trust;
+    @HeaderParam("X-Envarin-Ticket") String ticket;
     @HeaderParam("X-Envarin-Relationship") List<String> selected;
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -32,6 +34,21 @@ public class ReleaseResource {
 
     private static void allow(boolean ok) {
         if (!ok) throw new ForbiddenException();
+    }
+
+    @GET @Path("sets/{set}/trust/{env}")
+    public Response trustList(@PathParam("set") UUID setId, @PathParam("env") UUID env) throws Exception {
+        var actor = db.actor(selected);
+        trust.owner(actor,sets.owned(setId,actor).project(),env);
+        return reply(trust.list(env));
+    }
+
+    @POST @Path("sets/{set}/trust/{env}") @Consumes(APPLICATION_JSON)
+    public Response trustDevice(@PathParam("set") UUID setId, @PathParam("env") UUID env, byte[] raw) throws Exception {
+        var actor = db.actor(selected);
+        var project = sets.owned(setId,actor).project();
+        trust.owner(actor,project,env);
+        return reply(trust.enroll(actor,project,env,raw));
     }
 
     @POST @Path("sets/{set}") @Consumes(APPLICATION_JSON)
@@ -57,8 +74,9 @@ public class ReleaseResource {
         UUID release = AdminDb.id(c.get(9));
         String client = c.get(7);
         allow(client.matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.CLIENT.equals(client));
-        db.one("SELECT id FROM project_environment WHERE id=? AND project_id=? AND owner_device=?",
+        db.one("SELECT id FROM project_environment WHERE id=? AND project_id=? AND owner_device=? FOR UPDATE",
                 env, set.project(), actor.device());
+        allow(Boolean.TRUE.equals(db.one("SELECT trust_allowed(?,?,?,?,?) AS ok",env,target,client,subject,pin).get("ok")));
         if (!db.rows("""
                 SELECT id FROM agent_job j WHERE set_id=? AND revision=? AND environment_id=?
                   AND (NOT job_allowed(j) OR governance_proof IS NULL OR expires_at<=clock_timestamp() OR checked_at IS NULL OR checked_at<=clock_timestamp()-interval '7 days')
@@ -83,7 +101,8 @@ public class ReleaseResource {
                 SELECT id,environment_id,target_id,revision,client_id,expires_at::text AS expires,
                     coalesce(packet->'context'->>11,'unavailable') AS readiness,
                     revision=? AND revoked_at IS NULL AND expires_at>clock_timestamp()
-                        AND service_allowed(r.environment_id,r.issuer,r.subject,r.client_id) AS current
+                        AND service_allowed(r.environment_id,r.issuer,r.subject,r.client_id)
+                        AND trust_allowed(r.environment_id,r.target_id,r.client_id,r.subject,r.packet->'context'->>5) AS current
                 FROM config_release r WHERE set_id=? ORDER BY created_at DESC
                 """, set.revision(),setId));
     }
@@ -111,7 +130,8 @@ public class ReleaseResource {
         allow(token.getClaim("scope") instanceof String scope
                 && Arrays.asList(scope.split(" ")).contains("envarin.consume"));
         return db.one("""
-                SELECT d.evidence::text AS public,r.workload::text AS workload,r.packet::text AS packet,r.receipt
+                SELECT d.evidence::text AS public,r.workload::text AS workload,r.packet::text AS packet,r.receipt,
+                       r.environment_id,r.target_id,r.client_id,r.subject
                 FROM config_release r JOIN config_set s ON s.id=r.set_id
                 JOIN project p ON p.id=s.project_id JOIN organization o ON o.id=p.organization_id
                 JOIN organization_owner a ON a.organization_id=o.id
@@ -125,9 +145,20 @@ public class ReleaseResource {
                 """, id,token.getIssuer(),token.getSubject(),(String)token.getClaim("azp"));
     }
 
+    @POST @Path("{release}/attest/{operation}")
+    public Response start(@PathParam("release") UUID id,@PathParam("operation") String operation) throws Exception {
+        return reply(trust.begin(id,live(id),operation));
+    }
+
+    @POST @Path("{release}/attest") @Consumes(APPLICATION_JSON)
+    public Response attest(@PathParam("release") UUID id,byte[] raw) throws Exception {
+        return trust.finish(id,live(id),raw);
+    }
+
     @GET @Path("{release}")
     public Response fetch(@PathParam("release") UUID id) throws Exception {
         var row = live(id);
+        trust.check(id,row,"fetch",ticket);
         db.event(null, "release-retrieved", id);
         return reply(material(row));
     }
@@ -135,7 +166,7 @@ public class ReleaseResource {
     @POST @Path("{release}/challenges/{instance}/{mode}")
     public Response challenge(@PathParam("release") UUID id, @PathParam("instance") UUID instance,
                               @PathParam("mode") String mode) throws Exception {
-        live(id);
+        trust.check(id,live(id),"challenge",ticket);
         allow(Set.of("exit","environment").contains(mode));
         UUID nonce = UUID.randomUUID();
         db.update("INSERT INTO report_challenge(nonce,release_id,instance_id,mode) VALUES (?,?,?,?)",
@@ -146,6 +177,7 @@ public class ReleaseResource {
     @POST @Path("{release}/reports") @Consumes(APPLICATION_JSON)
     public Response report(@PathParam("release") UUID id, byte[] raw) throws Exception {
         var row = live(id);
+        trust.check(id,row,"report",ticket);
         var workload = JSON.readTree((String)row.get("workload"));
         var report = ConfigPacket.verify(raw,"report",6,workload.get("signing"));
         var c = report.context();
@@ -170,7 +202,8 @@ public class ReleaseResource {
         var row = db.one("""
                 SELECT d.evidence::text AS public,r.workload::text AS workload,r.packet::text AS packet,
                     r.revision=? AND r.revoked_at IS NULL AND r.expires_at>clock_timestamp()
-                        AND service_allowed(r.environment_id,r.issuer,r.subject,r.client_id) AS current
+                        AND service_allowed(r.environment_id,r.issuer,r.subject,r.client_id)
+                        AND trust_allowed(r.environment_id,r.target_id,r.client_id,r.subject,r.packet->'context'->>5) AS current
                 FROM config_release r JOIN member_device d ON d.id=? WHERE r.id=? AND r.set_id=?
                 """,set.revision(),set.holder(),id,setId);
         var reports = new ArrayList<JsonNode>();

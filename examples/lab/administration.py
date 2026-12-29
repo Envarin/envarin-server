@@ -58,6 +58,9 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
             from machine_fixture import profile
             path, directory = profile(Path(temp), issuer, api, "lab-leased")
             lease.settings.update(protection=str(path), directory=str(directory))
+            if lease.attested_device:
+                import trust_lab
+                trust_lab.prepare(lease, client, Path(temp), issuer, api)
         identities = {}
         for role in (*ROLES, "personal", "workload", "pipeline", "agent", "witness"):
             root, unlock = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
@@ -166,6 +169,16 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                         if sql("SELECT count(*) FROM secret_rotation WHERE packet::text LIKE '%MANAGED_FIXTURE%'") != "0":
                             raise RuntimeError("Unexpected plaintext in rotation journal")
                         print("PASS  Governed Agent rotation, overdue schedule, lost reply, two managed instances, incident replay and withdrawal")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message == "change-pcr" and lease and lease.attested_device:
+                        lease.drift()
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message == "check-trust" and lease and lease.attested_device:
+                        if sql("SELECT string_agg(state,',' ORDER BY ordinal) FROM workload_trust")!="active,suspended,active":
+                            raise RuntimeError("Unexpected trust history")
+                        print("PASS  TPM quotes, missing, replayed and misbound ticket denial, PCR drift, suspension and replacement")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
                     elif message == "check-lease" and lease:

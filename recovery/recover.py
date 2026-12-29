@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline PostgreSQL v13 backup and recovery. Connection settings come from libpq."""
+"""Offline PostgreSQL backup and recovery for Envarin schema V14. Connection settings come from libpq."""
 import argparse
 import getpass
 import hashlib
@@ -17,10 +17,10 @@ organization membership member_device organization_owner organization_invite
 project project_environment project_invite config_set config_revision config_grant
 config_proposal config_release report_challenge workload_report config_export
 change_policy change_reviewer config_change change_vote agent_job schema_pipeline
-schema_submission administration_event audit_reader audit_cursor audit_control audit_index access_review secret_rotation""".split()
-TRANSIENT = ["selected_identity", "selection_challenge"]
+schema_submission administration_event audit_reader audit_cursor audit_control audit_index access_review secret_rotation workload_trust""".split()
+TRANSIENT = ["selected_identity", "selection_challenge", "quote_challenge"]
 IDENTITIES = {"delivery_event": "id", "administration_event": "sequence", "change_policy": "version"}
-PROFILE = "envarin.poc/postgres-v13/1"
+PROFILE = "envarin.poc/postgres-v14/1"
 LIMIT = 45 * 1024 * 1024
 SETTINGS = """SET LOCAL search_path=pg_catalog,public;
 SET LOCAL TIME ZONE 'UTC';
@@ -164,7 +164,7 @@ def denials(state):
 
 def continuity(old, new):
     require(denials(old) <= denials(new), "Revoked access would be restored")
-    for table in ("audit_control", "config_revision", "change_policy", "access_review", "secret_rotation"):
+    for table in ("audit_control", "config_revision", "change_policy", "access_review", "secret_rotation", "workload_trust"):
         require(set(old[table]) <= set(new[table]), "Immutable history lost")
     positions = {(r["project_id"], r["ordinal"]): r for r in rows(new, "audit_index")}
     expired = set()
@@ -221,11 +221,12 @@ def validate_streams(state, streams):
     cursors = indexed(state, "audit_cursor", "project_id")
     require(projects and projects == set(cursors) == set(streams), "Incomplete project coverage")
     validate_reviews(state, streams)
-    rotations = {(project, f[6]): f[12] for project, frames in streams.items()
-                 for f in frames if len(f) == 14 and f[5] == "secret-rotation"}
-    require(rotations == {(r["project_id"], r["id"]): digest(raw.encode())
-                          for raw in state["secret_rotation"] for r in [json.loads(raw)]},
-            "Rotation evidence differs from witness")
+    for table, action in (("secret_rotation", "secret-rotation"), ("workload_trust", "workload-trust")):
+        evidence = {(project, f[6]): f[12] for project, frames in streams.items()
+                    for f in frames if len(f) == 14 and f[5] == action}
+        require(evidence == {(r["project_id"], r["id"]): digest(raw.encode())
+                             for raw in state[table] for r in [json.loads(raw)]},
+                "Permanent evidence differs from witness")
     # These witnessed actions have unambiguous permanent targets.
     rules = {
         "revoke": ("project_invite", "state"),
@@ -291,7 +292,7 @@ def restore(execute, state, streams, *, exercise=False):
     empty = " OR ".join(f"EXISTS (SELECT FROM {table})" for table in tables)
     query.append(f"""DO $$ BEGIN IF {empty} OR ({SCHEMA}) IS DISTINCT FROM
         ARRAY[{','.join(repr(t) for t in sorted(tables))}]::text[] THEN
-        RAISE EXCEPTION 'Need empty v13 target'; END IF; END $$;
+        RAISE EXCEPTION 'Need empty v14 target'; END IF; END $$;
         ALTER TABLE administration_event DISABLE TRIGGER project_audit;""")
     guarded = ("project_invite", "config_grant", "change_reviewer", "config_release", "schema_pipeline", "agent_job")
     for table in guarded:

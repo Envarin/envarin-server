@@ -207,7 +207,9 @@ def run(client, interactive, workspace=False, lease=None):
                GRANT SELECT, UPDATE(lock_marker) ON membership, organization TO delivery_api;
                GRANT SELECT, INSERT, UPDATE, DELETE ON selection_challenge, selected_identity TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(revoked_at) ON member_device TO delivery_api;
-               GRANT SELECT ON secret_rotation TO delivery_api;
+               GRANT SELECT ON secret_rotation, workload_trust TO delivery_api;
+               GRANT EXECUTE ON FUNCTION trust_append(jsonb,text) TO delivery_api;
+               GRANT SELECT, INSERT, UPDATE(ticket_hash), DELETE ON quote_challenge TO delivery_api;
                GRANT EXECUTE ON FUNCTION rotation_append(jsonb,text) TO delivery_api;
                GRANT SELECT ON review_state, review_queue, access_review TO delivery_api;
                GRANT EXECUTE ON FUNCTION review_decide(uuid,jsonb),review_sweep(uuid) TO delivery_api;
@@ -238,6 +240,7 @@ def run(client, interactive, workspace=False, lease=None):
                GRANT UPDATE(removed_at) ON change_reviewer TO delivery_api;""")
         if sql("""SELECT has_table_privilege('delivery_api', 'delivery', 'UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','administration_event','UPDATE,DELETE')
+                  OR has_table_privilege('delivery_api','workload_trust','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','secret_rotation','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','access_review','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','audit_control','INSERT,UPDATE,DELETE')
@@ -287,7 +290,10 @@ if __name__ == "__main__":
     parser.add_argument("--workspace", action="store_true", help="Run an empty multi-account lab for separate CLI terminals")
     parser.add_argument("--workload-identity",action="store_true",help="Include the isolated Kubernetes and Vault database lease scenario")
     parser.add_argument("--protected-device", action="store_true", help="Provision the leased workload with disposable SoftHSM")
+    parser.add_argument("--attested-device", action="store_true", help="Require a quote from the isolated TPM simulator")
     args = parser.parse_args()
+    if args.attested_device and not args.protected_device:
+        parser.error("--attested-device requires --protected-device")
     if args.protected_device and not args.workload_identity:
         parser.error("--protected-device requires --workload-identity")
     if (args.interactive or args.workspace) and not (args.client and sys.stdin.isatty() and sys.stdout.isatty()):
@@ -298,6 +304,7 @@ if __name__ == "__main__":
         from federation_test import leased_realm
         with leased_realm(args.client.resolve()) as fixture:
             fixture.protected_device = args.protected_device
+            fixture.attested_device = args.attested_device
             SECRETS["LAB_REALM_FILE"]=str(fixture.home/"lease-realm.json")
             run(args.client.resolve(),False,lease=fixture)
     else:

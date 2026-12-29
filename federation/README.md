@@ -44,6 +44,28 @@ export SOFTHSM_UTIL=/usr/bin/softhsm2-util
 python3 examples/lab/run.py --client ../envarin --workload-identity --protected-device
 ```
 
-This opt-in path creates a temporary token with a simulator PIN and a dedicated AES key. It calls the public provisioning command twice, verifies fingerprint stability and uses the public contact to publish an owner-signed release. The deployment receives a projected Kubernetes token and a protected profile with empty stdin. It requests a database lease, runs the test program and submits an encrypted report. The lab checks the result and PostgreSQL role removal. All provider access stays on the client host. The server continues enforcing its existing grants and cannot attest to the client's hardware.
+This opt-in path creates a temporary token with a simulator PIN and a dedicated AES key. It calls the public provisioning command twice, verifies fingerprint stability and uses the public contact to publish an owner-signed release. The deployment receives a projected Kubernetes token and a protected profile with empty stdin. It requests a database lease, runs the test program and submits an encrypted report. The lab checks the result and PostgreSQL role removal. All provider access stays on the client host. This mode tests device unlock. Add the separate TPM option below to exercise measurement enforcement.
 
 See the matching client's `integrations/protection/README.md` for trust boundaries, replacement procedures and TPM, PKCS#11 and AWS KMS profiles.
+
+## Attested deployments
+
+Upgrade the client, witness, recovery tools and server together. Apply [V14](../migrations/V14__workload_trust.sql) and start a [new backup chain](../recovery/README.md). Extend the existing application role as in the disposable lab.
+
+```sql
+GRANT SELECT ON workload_trust TO delivery_api;
+GRANT EXECUTE ON FUNCTION trust_append(jsonb,text) TO delivery_api;
+GRANT SELECT, INSERT, UPDATE(ticket_hash), DELETE ON quote_challenge TO delivery_api;
+```
+
+The first owner-signed target policy enables an environment-wide allowlist. Plan this transition before publication. Read the matching client's `protocol/workload-trust.md` for the policy file, AK verification prerequisites and CLI operations. The owner lists or enrolls targets through GET or POST on `/v1/releases/sets/{set}/trust/{env}`. Each new state points to its predecessor. The database serializes changes with release access and rejects previously used pins and AKs in that environment. The trust history is part of the project witness stream.
+
+For enabled environments, the workload requests a challenge at `POST /v1/releases/{release}/attest/{operation}` and supplies evidence at `POST /v1/releases/{release}/attest`. Operations are `fetch`, `challenge` and `report`. The client supplies its one-use ticket in `X-Envarin-Ticket` on the corresponding release request. The server stores hashes of tickets and login tokens. Avoid logging authorization headers, evidence and ticket responses. The challenge limit is 128 pending entries per release. The runtime verifies both Envarin signatures and a fresh quote under the pinned RSA AK. Only authenticated measurement drift produces a persistent suspension. The server retains signed drift evidence. A failed operation cannot reactivate a suspended identity.
+
+To run the isolated exercise, prepare the protected-device lab and build the client's `envarin-protection-test` image as described in `integrations/protection/README.md`. The example starts a temporary network-isolated software TPM. Its helper uses Docker only in this test. Never grant a workload Docker access for attestation.
+
+```sh
+python3 examples/lab/run.py --client ../envarin --workload-identity --protected-device --attested-device
+```
+
+The lab tries a wrong AK, verifies ticket isolation and replay prevention, obtains a leased credential, changes PCR 7, and checks that suspension commits with a denied request. It rejects a stale predecessor and retired keys before exercising a fresh owner-approved device and release.
