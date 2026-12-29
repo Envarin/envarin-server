@@ -23,6 +23,7 @@ class ReviewScheduler {
         if (interval<1) throw new IllegalArgumentException("Invalid review polling interval");
         timer=Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("access-reviews").factory());
         timer.scheduleWithFixedDelay(this::sweep,interval,interval,TimeUnit.SECONDS);
+        timer.scheduleWithFixedDelay(this::monitor,5,5,TimeUnit.SECONDS);
     }
 
     void stop(@Observes ShutdownEvent event) {
@@ -30,16 +31,24 @@ class ReviewScheduler {
     }
 
     // One atomic statement. PostgreSQL serializes concurrent pollers per environment.
+    void monitor() {
+        run("SELECT trust_sweep()", "device suspensions");
+    }
+
     void sweep() {
+        run("SELECT review_sweep(NULL)", "access review events");
+    }
+
+    private void run(String sql, String action) {
         try (var connection=database.getConnection();
-             var statement=connection.prepareStatement("SELECT review_sweep(NULL)")) {
+             var statement=connection.prepareStatement(sql)) {
             statement.setQueryTimeout(30);
             try (var result=statement.executeQuery()) {
                 if (result.next() && result.getInt(1)>0)
-                    LOG.infof("Recorded %d access review events",result.getInt(1));
+                    LOG.infof("Recorded %d %s",result.getInt(1),action);
             }
         } catch (SQLException | RuntimeException ex) {
-            LOG.error("Access review sweep failed, will retry on next poll",ex);
+            LOG.error("Scheduled trust review failed, will retry on next poll",ex);
         }
     }
 }

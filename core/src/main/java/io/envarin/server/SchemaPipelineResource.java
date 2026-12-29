@@ -99,7 +99,36 @@ public class SchemaPipelineResource {
 
     // Recheck the grant and lock the head on both fetch and submit. A rotation
     // between those requests must invalidate the build even at the same revision.
+    @Inject WorkloadTrust trust;
+    @HeaderParam("X-Envarin-Ticket") String ticket;
+    @jakarta.ws.rs.core.Context jakarta.ws.rs.core.UriInfo uri;
+    @jakarta.ws.rs.core.Context jakarta.ws.rs.core.Request method;
+
+    private Map<String,Object> identity(UUID env, Map<String,Object> row) {
+        return trust.machine("ci",env,(String)row.get("machine"),(String)row.get("receipt"));
+    }
+
     private Map<String,Object> active(UUID env) throws Exception {
+        var row = grant(env);
+        trust.check((UUID)row.get("id"),identity(env, row),
+                method.getMethod()+" "+uri.getRequestUri().getRawPath(),ticket);
+        return row;
+    }
+
+    @POST @Path("environments/{env}/attest/start") @Consumes(APPLICATION_JSON)
+    public Response start(@PathParam("env") UUID env, byte[] raw) throws Exception {
+        var row = grant(env);
+        var operation = ConfigPacket.parse(raw,512).path("operation").asText("");
+        return reply(trust.begin((UUID)row.get("id"),identity(env, row),operation));
+    }
+
+    @POST @Path("environments/{env}/attest") @Consumes(APPLICATION_JSON)
+    public Response finish(@PathParam("env") UUID env, byte[] raw) throws Exception {
+        var row = grant(env);
+        return trust.finish((UUID)row.get("id"),identity(env, row),raw);
+    }
+
+    private Map<String,Object> grant(UUID env) throws Exception {
         allow(token.getClaim("scope") instanceof String scope
                 && Arrays.asList(scope.split(" ")).contains("envarin.schema"));
         return db.one("""

@@ -51,16 +51,16 @@ class WorkloadTrust {
 
     Object list(UUID env) throws Exception {
         return db.rows("""
-            SELECT DISTINCT ON (target_id) id,target_id,state,evidence->'fields'->>7 AS pin,
-                evidence->'fields'->>5 AS client,ordinal
-            FROM workload_trust WHERE environment_id=? ORDER BY target_id,ordinal DESC
+            SELECT id,target_id,state,kind,evidence->'fields'->>7 AS pin,deadline::text AS deadline,
+                evidence->'fields'->>5 AS client,ordinal, evidence->>'reason' AS reason
+            FROM trust_current WHERE environment_id=? ORDER BY target_id
             """,env);
     }
 
     Object enroll(AdminDb.Actor actor, UUID project, UUID env, byte[] raw) throws Exception {
         var doc = ConfigPacket.parse(raw, 16384);
         var f = doc.path("fields");
-        allow(doc.isObject() && doc.size()==2 && f.isArray() && f.size()==12);
+        allow(doc.isObject() && doc.size()==2 && f.isArray() && (f.size()==12 || f.size()==15));
         List<String> fields = new ArrayList<>();
         for (var item:f) {
             allow(item.isTextual() && item.textValue().length()<=1024);
@@ -71,6 +71,20 @@ class WorkloadTrust {
         allow(project.toString().equals(fields.get(0)) && env.toString().equals(fields.get(1)));
         for (int i : new int[]{2,3,6}) AdminDb.id(fields.get(i));
         if (!fields.get(4).equals("initial")) AdminDb.id(fields.get(4));
+        String kind = f.path(12).asText("workload");
+        allow(Set.of("workload","agent","ci","witness").contains(kind));
+        if (f.size()==15) {
+            allow(fields.get(13).matches("0|[1-9][0-9]{1,5}"));
+            int silence = Integer.parseInt(fields.get(13));
+            allow(silence==0 || (silence>=30 && silence<=604800));
+        }
+        if ("witness".equals(kind)) db.one("SELECT id FROM project WHERE id=? FOR UPDATE",project);
+        if (!db.rows("""
+                SELECT id FROM trust_current WHERE (environment_id=? AND target_id=? AND kind<>?)
+                OR (kind=? AND kind<>'workload' AND project_id=? AND (kind='witness' OR environment_id=?)
+                   AND (environment_id,target_id)<>(?,?) AND evidence->'fields'->>5=? AND evidence->'fields'->>6=?)
+                """,env,AdminDb.id(fields.get(2)),kind,kind,project,env,env,AdminDb.id(fields.get(2)),
+                fields.get(5),fields.get(6)).isEmpty()) throw new ClientErrorException(409);
         var member = db.one("SELECT fingerprint,evidence::text AS public FROM member_device WHERE id=?",actor.device());
         var signing = JSON.readTree((String)member.get("public")).get("signing");
         try {
@@ -78,6 +92,7 @@ class WorkloadTrust {
                     && fields.get(10).matches("[0-9a-f]{64}") && fields.get(11).matches("[1-9][0-9]{1,2}"));
             int ttl = Integer.parseInt(fields.get(11));
             allow(ttl >= 15 && ttl <= 120);
+            if (IndependentProof.required(f)) IndependentProof.key(fields.get(14));
             TpmQuote.key(fields.get(8));
             TpmQuote.selection(fields.get(9));
             MemberProof.verify(signing,doc.path("proof"),JSON.writeValueAsBytes(List.of(VERSION,"workload-trust",fields)));
@@ -88,20 +103,45 @@ class WorkloadTrust {
         return Map.of("id",fields.get(3));
     }
 
-    // Lock the environment across the live release check and use of its trust state.
-    private JsonNode policy(Map<String,Object> release) throws Exception {
-        Object env = release.get("environment_id");
-        db.one("SELECT id FROM project_environment WHERE id=? FOR UPDATE",env);
-        if (db.rows("SELECT 1 FROM workload_trust WHERE environment_id=? LIMIT 1",env).isEmpty()) return null;
-        var row = db.one("""
-            SELECT state,evidence::text AS data FROM workload_trust
-            WHERE environment_id=? AND target_id=? ORDER BY ordinal DESC LIMIT 1
-            """,env,release.get("target_id"));
-        var f = JSON.readTree((String)row.get("data")).get("fields");
-        allow("active".equals(row.get("state")) && f.get(5).asText().equals(release.get("client_id"))
-                && f.get(6).asText().equals(release.get("subject").toString())
-                && f.get(7).asText().equals(MemberProof.contactPin(JSON.readTree((String)release.get("workload")))));
+    // Existing service resources supply the live grant and public contact. The
+    // witness grant has no contact, so the owner pin binds its presented key.
+    Map<String,Object> machine(String kind, UUID scope, String contact, String binding) {
+        var row = new HashMap<String,Object>();
+        row.put("kind",kind);
+        row.put(kind.equals("witness") ? "project_id" : "environment_id",scope);
+        row.put("client_id",token.getClaim("azp"));
+        row.put("subject",token.getSubject());
+        row.put("receipt",hash(kind+"|"+scope+"|"+binding));
+        row.put("workload",contact);
+        return row;
+    }
+
+    private JsonNode policy(Map<String,Object> row) throws Exception {
+        String kind=(String)row.getOrDefault("kind","workload");
+        boolean witness=kind.equals("witness");
+        Object scope=row.get(witness?"project_id":"environment_id");
+        if (witness) db.one("SELECT id FROM project WHERE id=? FOR SHARE",scope);
+        else db.one("SELECT id FROM project_environment WHERE id=? FOR UPDATE",scope);
+        String where=witness?"project_id=?":"environment_id=?";
+        if (db.rows("SELECT 1 FROM trust_current WHERE "+where+" AND kind=? LIMIT 1",scope,kind).isEmpty()) return null;
+        String query="SELECT id,environment_id FROM trust_current WHERE "+where+" AND kind=? ";
+        var current = kind.equals("workload")
+                ? db.one(query+"AND target_id=?",scope,kind,row.get("target_id"))
+                : db.one(query+"AND evidence->'fields'->>5=? AND evidence->'fields'->>6=?",
+                    scope,kind,row.get("client_id"),row.get("subject").toString());
+        if (witness) db.one("SELECT id FROM project_environment WHERE id=? FOR UPDATE",current.get("environment_id"));
+        var live=db.one("""
+                SELECT evidence::text AS data FROM trust_current WHERE id=? AND state='active'
+                    AND (deadline IS NULL OR deadline>clock_timestamp())
+                """,current.get("id"));
+        var f = JSON.readTree((String)live.get("data")).get("fields");
+        allow(f.get(5).asText().equals(row.get("client_id")) && f.get(6).asText().equals(row.get("subject").toString()));
+        if (!witness) allow(f.get(7).asText().equals(MemberProof.contactPin(JSON.readTree((String)row.get("workload")))));
         return f;
+    }
+
+    private String session(Map<String,Object> row) {
+        return hash(session()+"|"+row.get("receipt"));
     }
 
     void check(UUID id, Map<String,Object> release, String operation, String ticket) throws Exception {
@@ -114,12 +154,14 @@ class WorkloadTrust {
         db.one("""
             DELETE FROM quote_challenge WHERE ticket_hash=? AND session_hash=? AND policy=? AND release_id=?
             AND operation=? AND expires_at>clock_timestamp() RETURNING nonce
-            """,hash(ticket),session(),AdminDb.id(f.get(3).asText()),id,operation);
+            """,hash(ticket),session(release),AdminDb.id(f.get(3).asText()),id,operation);
     }
 
     Object begin(UUID id, Map<String,Object> release, String operation) throws Exception {
         var f = policy(release);
-        allow(f!=null && Set.of("fetch","challenge","report").contains(operation));
+        allow(f!=null && (release.containsKey("kind") ?
+                operation!=null && operation.matches("(GET|POST) /v1/[a-z0-9/-]{1,300}") :
+                Set.of("fetch","challenge","report").contains(operation)));
         var nonce = random();
         db.one("""
             WITH expired AS (DELETE FROM quote_challenge WHERE expires_at<=clock_timestamp() RETURNING 1)
@@ -131,8 +173,9 @@ class WorkloadTrust {
         db.update("""
             INSERT INTO quote_challenge(nonce,policy,release_id,operation,session_hash,expires_at)
             VALUES(?,?,?,?,?,clock_timestamp()+?*interval '1 second')
-            """,nonce,AdminDb.id(f.get(3).asText()),id,operation,session(),f.get(11).asInt());
-        return Map.of("nonce",nonce,"pcrs",f.get(9).asText(),"receipt",release.get("receipt"));
+            """,nonce,AdminDb.id(f.get(3).asText()),id,operation,session(release),f.get(11).asInt());
+        return Map.of("nonce",nonce,"pcrs",f.get(9).asText(),"receipt",release.get("receipt"),
+                "independent",IndependentProof.required(f));
     }
 
     Response finish(UUID id, Map<String,Object> release, byte[] raw) throws Exception {
@@ -140,21 +183,27 @@ class WorkloadTrust {
         allow(f!=null);
         var doc = ConfigPacket.parse(raw,16384);
         String nonce = doc.path("nonce").asText("");
-        allow(nonce.matches("[0-9a-f]{64}") && doc.size()==4);
+        allow(nonce.matches("[0-9a-f]{64}") && doc.isObject() && doc.size()<=6);
         var policy = AdminDb.id(f.get(3).asText());
         db.one("""
             SELECT nonce FROM quote_challenge WHERE nonce=? AND policy=? AND release_id=? AND session_hash=?
             AND expires_at>clock_timestamp() AND ticket_hash IS NULL FOR UPDATE
-            """,nonce,policy,id,session());
-        boolean matches;
+            """,nonce,policy,id,session(release));
+        boolean matches, verified;
         try {
             byte[] quote = TpmQuote.binary(doc.path("quote").asText(""));
-            var device = JSON.readTree((String)release.get("workload"));
+            var device = release.get("workload")==null ? doc.path("contact") : JSON.readTree((String)release.get("workload"));
+            allow(f.get(7).asText().equals(MemberProof.contactPin(device)));
             MemberProof.verify(device.get("signing"),doc.path("proof"),JSON.writeValueAsBytes(
                     List.of(VERSION,"workload-quote",nonce,release.get("receipt"),MemberProof.digest(quote))));
             matches = TpmQuote.matches(TpmQuote.key(f.get(8).asText()),nonce,f.get(9).asText(),
                     f.get(10).asText(),quote,TpmQuote.binary(doc.path("signature").asText("")));
+            verified = !matches || IndependentProof.verify(f,doc,(String)release.get("receipt"),MemberProof.digest(quote));
         } catch (GeneralSecurityException | RuntimeException e) {
+            db.update("DELETE FROM quote_challenge WHERE nonce=?",nonce);
+            return Response.status(403).build();
+        }
+        if (!verified) {
             db.update("DELETE FROM quote_challenge WHERE nonce=?",nonce);
             return Response.status(403).build();
         }
@@ -165,10 +214,17 @@ class WorkloadTrust {
             for (var field : f) fields.add(field);
             fields.set(3,JSON.getNodeFactory().textNode(UUID.randomUUID().toString()));
             fields.set(4,f.get(3));
+            event.put("reason","measurement");
             event.set("evidence",doc);
             append(event,"suspended");
             // Return normally so the denial and suspension commit together.
             return Response.status(403).build();
+        }
+        if (f.path(13).asInt()>0) {
+            db.update("""
+                INSERT INTO trust_seen(policy) SELECT id FROM trust_current WHERE id=? AND deadline>clock_timestamp()
+                ON CONFLICT(policy) DO UPDATE SET observed_at=clock_timestamp()
+                """,policy);
         }
         var ticket = random();
         db.update("UPDATE quote_challenge SET ticket_hash=? WHERE nonce=? AND expires_at>clock_timestamp()",

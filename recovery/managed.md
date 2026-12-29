@@ -1,6 +1,6 @@
 # Managed backup and threshold recovery
 
-The experimental [manager](managed.py) uses the matching Rust device from the client checkout. Run it from the server root. Read the [database preparation and trust boundaries](README.md) first. Use synthetic data, PostgreSQL 17 and the V14 application schema. Version 1 archives retain their existing single-device workflow. Start a new version 2 chain to enable threshold custody.
+The experimental [manager](managed.py) uses the matching Rust device from the client checkout. Run it from the server root. Read the [database preparation and trust boundaries](README.md) first. Use synthetic data, PostgreSQL 17 and the V15 application schema. Version 1 archives retain their existing single-device workflow. Start a new version 2 chain to enable threshold custody.
 
 ## Provision independent roles
 

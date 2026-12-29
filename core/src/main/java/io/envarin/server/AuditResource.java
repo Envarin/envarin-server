@@ -149,7 +149,36 @@ public class AuditResource {
         return reply(retention(env));
     }
 
+    @Inject WorkloadTrust trust;
+    @HeaderParam("X-Envarin-Ticket") String ticket;
+    @jakarta.ws.rs.core.Context jakarta.ws.rs.core.UriInfo uri;
+    @jakarta.ws.rs.core.Context jakarta.ws.rs.core.Request method;
+
+    private Map<String,Object> identity(UUID row) {
+        return trust.machine("witness",project,null,row.toString());
+    }
+
     private UUID reader() throws Exception {
+        var row = grant();
+        trust.check(row,identity(row),
+                method.getMethod()+" "+uri.getRequestUri().getRawPath(),ticket);
+        return row;
+    }
+
+    @POST @Path("attest/start") @Consumes(APPLICATION_JSON)
+    public Response start(byte[] raw) throws Exception {
+        var row = grant();
+        var operation = ConfigPacket.parse(raw,512).path("operation").asText("");
+        return reply(trust.begin(row,identity(row),operation));
+    }
+
+    @POST @Path("attest") @Consumes(APPLICATION_JSON)
+    public Response finish(byte[] raw) throws Exception {
+        var row = grant();
+        return trust.finish(row,identity(row),raw);
+    }
+
+    private UUID grant() throws Exception {
         if (!(token.getClaim("scope") instanceof String scope)
                 || !Arrays.asList(scope.split(" ")).contains("envarin.audit")) throw new ForbiddenException();
         return (UUID)db.one("""

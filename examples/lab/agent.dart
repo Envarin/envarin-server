@@ -16,6 +16,7 @@ Future<void> agentTest(
   Future<Json> Function() incompatible,
   Connection service,
 ) async {
+  final attestation = <String, String>{};
   final machine = config['identities']['agent'];
   final dir = Directory(machine['directory']);
   final pub = '${dir.path}/agent.public';
@@ -69,6 +70,7 @@ Future<void> agentTest(
         ],
       ],
       environment: {
+        ...attestation,
         'ENVARIN_POC_DEVICE': Platform.environment['ENVARIN_POC_DEVICE']!,
       },
       includeParentEnvironment: false,
@@ -195,6 +197,21 @@ Future<void> agentTest(
     (await deliver(original))['receipt'] == retry['receipt'],
     'Stable retry across restart',
   );
+  if (config['lease']?['trust'] != null) {
+    final keys = await monitor(
+      config,
+      owner,
+      set,
+      env,
+      'agent',
+      client,
+      subject,
+      pin,
+      1,
+    );
+    await run(1);
+    attestation.addAll(keys);
+  }
   await run(1, ownerPin: 'wrong');
   await run(1, mode: 'validate');
   await submit(1);
@@ -236,6 +253,10 @@ Future<void> agentTest(
     (await owner.run(publish))['readiness'] == 'validated',
     'Agent-gated publication',
   );
+  if (attestation.isNotEmpty) {
+    stdout.writeln('check-silence');
+    check(stdin.readLineSync() == 'ok', 'Agent silence');
+  }
   final ready = await submit(0);
   check((await run(0))['operation'] == 'preview', 'Agent preview for build');
   final preview = await owner.run(
@@ -361,10 +382,16 @@ Future<void> agentTest(
   );
   final job = '/v1/agents/sets/$set/$binding';
   try {
-    await probe.request(
-      'GET',
-      job,
-    ); // A mandatory escalation still permits retrieval.
+    if (attestation.isEmpty) {
+      await probe.request(
+        'GET',
+        job,
+      ); // Escalation alone still permits retrieval.
+    } else {
+      await deny(
+        probe.request('GET', job),
+      ); // Session alone cannot read the job.
+    }
     await owner.run(
       "recertify $env service ${principal['target']} suspend ${principal['stamp']} $binding",
     );

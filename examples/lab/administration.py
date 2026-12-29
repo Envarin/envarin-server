@@ -89,7 +89,7 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                     cli=str(client / "apps/cli/bin/envarin.dart"))) + "\n")
                 peer.stdin.flush()
                 while True:
-                    if not select.select([peer.stdout], [], [], 100)[0]:
+                    if not select.select([peer.stdout], [], [], 240 if lease and lease.attested_device else 100)[0]:
                         raise RuntimeError("Administration scenario timed out")
                     message = peer.stdout.readline().strip()
                     if message in ("alter-audit", "restore-audit"):
@@ -171,6 +171,27 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                         print("PASS  Governed Agent rotation, overdue schedule, lost reply, two managed instances, incident replay and withdrawal")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
+                    elif message == "check-silence" and lease and lease.attested_device:
+                        sql("""BEGIN;
+                            DO $$ BEGIN
+                                IF NOT EXISTS (SELECT FROM schema_pipeline g WHERE g.authority IS NOT NULL
+                                    AND g.revoked_at IS NULL AND pipeline_allowed(g)) THEN
+                                    RAISE EXCEPTION 'Missing live delegated grant'; END IF;
+                                UPDATE trust_seen SET observed_at=clock_timestamp()-interval '10 days'
+                                    WHERE policy IN (SELECT id FROM trust_current WHERE kind='agent');
+                                IF EXISTS (SELECT FROM agent_job j JOIN trust_current t
+                                    ON t.environment_id=j.environment_id AND t.kind='agent' WHERE job_allowed(j))
+                                    OR EXISTS (SELECT FROM schema_pipeline g WHERE g.authority IS NOT NULL
+                                    AND g.revoked_at IS NULL AND pipeline_allowed(g)) THEN
+                                    RAISE EXCEPTION 'Stale Agent authority'; END IF;
+                            END $$;
+                            ROLLBACK;""")
+                        print("PASS  Silent Agent loses cached authority and delegated CI grants before sweep")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message.startswith("bind-ci ") and lease and lease.attested_device:
+                        peer.stdin.write(lease.bind_ci(message.split()[1])+"\n")
+                        peer.stdin.flush()
                     elif message == "change-pcr" and lease and lease.attested_device:
                         lease.drift()
                         peer.stdin.write("ok\n")
@@ -223,6 +244,12 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
                     elif message == "check-pipeline":
+                        if lease and lease.attested_device:
+                            if sql("SELECT count(*) FROM trust_current WHERE evidence->>'reason'='silence'") != "1":
+                                raise RuntimeError("The silent device remained trusted")
+                            if sql("SELECT count(*) FROM trust_seen t JOIN trust_current c ON c.id=t.policy WHERE c.kind<>'workload'") != "3":
+                                raise RuntimeError("Missing monitored services")
+                            print("PASS  Scheduled suspension and fresh proofs for CI, Agent and witness")
                         for table in ("agent_job", "schema_pipeline", "schema_submission", "config_revision", "config_change", "administration_event"):
                             counts = sql(f"""SELECT count(*), count(*) FILTER (WHERE row_to_json(t)::text ~
                                  'PIPELINE_FIXTURE|samplePipeline|fixture-pipeline') FROM {table} t""")

@@ -1,4 +1,4 @@
-"""Supply two pinned test AKs. Keep simulator state isolated from any host TPM."""
+"""Supply three pinned test AKs and a synthetic verifier. Keep simulator state isolated from any host TPM."""
 import hashlib
 import json
 import os
@@ -17,17 +17,25 @@ def prepare(lease, client, home, issuer, api):
     lease.addCleanup(sp.run, ["docker","rm","-f",container], capture_output=True)
     cmd = [shutil.which("docker"),"exec","-i",container,"python","-B","simulator.py"]
     keys = json.loads(sp.check_output([*cmd,"init"],stdin=sp.DEVNULL,timeout=20))
-    if keys[0]==keys[1]:
+    if len(set(keys))!=3:
         raise RuntimeError("Duplicate fixture AK")
-    helper=home/"sim-quote"
-    helper.write_text("#!/bin/sh\nexport HOME="+shlex.quote(os.environ["HOME"])+
-                      "\nexport PATH="+shlex.quote(os.environ["PATH"])+"\nexec "+shlex.join(cmd)+' "$@"\n')
-    helper.chmod(0o700)
+    def adapter(name, command):
+        helper=home/name
+        helper.write_text("#!/bin/sh\nexport HOME="+shlex.quote(os.environ["HOME"])+
+                          "\nexport PATH="+shlex.quote(os.environ["PATH"])+"\nexec "+shlex.join(command)+' "$@"\n')
+        helper.chmod(0o700)
+        return str(helper)
+    helper=adapter("sim-quote",cmd)
+    verifier=adapter("sim-verifier",[*cmd[:-1],"verifier.py","verify","--roots","/tmp/ca",
+                     "--record","/tmp/record","--log","/tmp/events","--signer","/tmp/signer"])
+    lease.bind_ci=lambda pin: sp.check_output(
+        [*cmd[:-1],"-c","import sys,test_verifier; print(test_verifier.setup(sys.stdin.read())[1])"],
+        input=pin,text=True,timeout=20).strip()
     lease.drift = lambda: sp.run([*cmd, "drift"],stdin=sp.DEVNULL,check=True,timeout=10)
     future=home/"replacement"
     future.mkdir()
     path, directory=profile(future,issuer,api,"lab-leased")
     digest=lambda value: hashlib.sha256(value).digest()
-    lease.settings["trust"]=dict(helper=str(helper), keys=keys, old=digest(bytes(32)).hex(),
+    lease.settings["trust"]=dict(helper=helper,verifier=verifier,keys=keys, old=digest(bytes(32)).hex(),
         new=digest(digest(bytes(32)+bytes.fromhex("55"*32))).hex(),
         profile=str(path),directory=str(directory),file=str(home/"trust.json"))

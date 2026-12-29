@@ -82,6 +82,8 @@ Future<void> leasedDeployment(
         'subject': subject,
         'client': 'lab-leased',
         'seconds': 45,
+        'purpose': 'workload',
+        'silence': key == 1 ? 30 : 300,
       }),
     );
     return owner.run('trust-device $set $env $target $previous ${file.path}');
@@ -188,9 +190,49 @@ Future<void> leasedDeployment(
   stdout.writeln('check-lease');
   check(stdin.readLineSync() == 'ok', 'Dynamic credential cleanup');
   if (trust != null) {
+    // Change the measurement after a real child starts. The CLI must stop
+    // it at the next renewal, before it can exit or submit a report.
+    final marker = File('${dir.path}/started');
+    final supervised = await Process.start(
+      Platform.resolvedExecutable,
+      [
+        config['cli'],
+        'workload',
+        'run',
+        dir.path,
+        label,
+        config['issuer'],
+        config['api'],
+        'lab-leased',
+        release,
+        receipt,
+        newIdentifier(),
+        '--',
+        config['python'],
+        '-c',
+        'import os,sys,time; open(sys.argv[1],"x").write(str(os.getpid())); time.sleep(60)',
+        marker.path,
+      ],
+      environment: runtime,
+      includeParentEnvironment: false,
+    );
+    final out = supervised.stdout.transform(utf8.decoder).join();
+    final err = supervised.stderr.drain<void>();
+    await supervised.stdin.close();
+    for (var i = 0; i < 200 && !await marker.exists(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    check(await marker.exists(), 'Workload started');
     stdout.writeln('change-pcr');
     check(stdin.readLineSync() == 'ok', 'PCR fixture');
-    await fetch(dir.path, issued, false);
+    final code = await supervised.exitCode.timeout(const Duration(seconds: 40));
+    await err;
+    check(code == 1 && (await out).isEmpty, 'Workload terminated during drift');
+    final child = int.parse(await marker.readAsString());
+    check(
+      (await Process.run('/bin/kill', ['-0', '$child'])).exitCode != 0,
+      'Direct child still running after suspension',
+    );
     final state = (await owner.run('trust-list $set $env')).single;
     check(state['state'] == 'suspended', 'Suspension must commit');
     await fetch(dir.path, issued, false);

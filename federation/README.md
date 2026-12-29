@@ -50,17 +50,29 @@ See the matching client's `integrations/protection/README.md` for trust boundari
 
 ## Attested deployments
 
-Upgrade the client, witness, recovery tools and server together. Apply [V14](../migrations/V14__workload_trust.sql) and start a [new backup chain](../recovery/README.md). Extend the existing application role as in the disposable lab.
+Upgrade the client, witness, recovery tools and server together. Apply [V14](../migrations/V14__workload_trust.sql) followed by [V15](../migrations/V15__continuous_trust.sql) and start a [new backup chain](../recovery/README.md). Extend the existing application role as in the disposable lab.
 
 ```sql
-GRANT SELECT ON workload_trust TO delivery_api;
+GRANT SELECT ON workload_trust, trust_current TO delivery_api;
+GRANT SELECT, INSERT, UPDATE(observed_at) ON trust_seen TO delivery_api;
+GRANT EXECUTE ON FUNCTION trust_sweep() TO delivery_api;
 GRANT EXECUTE ON FUNCTION trust_append(jsonb,text) TO delivery_api;
 GRANT SELECT, INSERT, UPDATE(ticket_hash), DELETE ON quote_challenge TO delivery_api;
 ```
 
 The first owner-signed target policy enables an environment-wide allowlist. Plan this transition before publication. Read the matching client's `protocol/workload-trust.md` for the policy file, AK verification prerequisites and CLI operations. The owner lists or enrolls targets through GET or POST on `/v1/releases/sets/{set}/trust/{env}`. Each new state points to its predecessor. The database serializes changes with release access and rejects previously used pins and AKs in that environment. The trust history is part of the project witness stream.
 
-For enabled environments, the workload requests a challenge at `POST /v1/releases/{release}/attest/{operation}` and supplies evidence at `POST /v1/releases/{release}/attest`. Operations are `fetch`, `challenge` and `report`. The client supplies its one-use ticket in `X-Envarin-Ticket` on the corresponding release request. The server stores hashes of tickets and login tokens. Avoid logging authorization headers, evidence and ticket responses. The challenge limit is 128 pending entries per release. The runtime verifies both Envarin signatures and a fresh quote under the pinned RSA AK. Only authenticated measurement drift produces a persistent suspension. The server retains signed drift evidence. A failed operation cannot reactivate a suspended identity.
+For enabled environments, the workload requests a challenge at `POST /v1/releases/{release}/attest/{operation}` and supplies evidence at `POST /v1/releases/{release}/attest`. Operations are `fetch`, `challenge` and `report`. The client supplies its one-use ticket in `X-Envarin-Ticket` on the corresponding release request. The server stores hashes of tickets and login tokens. Avoid logging authorization headers, evidence and ticket responses. The challenge limit is 128 pending entries per release. The runtime verifies both Envarin signatures and a fresh quote under the pinned RSA AK. Authenticated measurement drift produces an immediate persistent suspension. The server retains signed drift evidence. A failed operation cannot reactivate a suspended identity.
+
+### Continuous service trust
+
+V15 invalidates any in-flight attestation challenges on upgrade. Existing deployment policies remain effective. Each purpose has its own allowlist. The first Agent or CI enrollment restricts that service class in the environment. The first witness enrollment restricts all readers of that project. Provision every service identity before depending on protected jobs. Customer verifier keys are pinned by the owner in signed policy. See the matching client checkout's `integrations/protection/VERIFICATION.md` for registration and relay setup. The API has no access to the private verifier key or the raw boot log.
+
+For a service, POST the exact method and path in an `operation` field to `{base}/attest/start`, then POST device and TPM proofs plus any required verifier signature to `{base}/attest`. The client sends the resulting ticket once in `X-Envarin-Ticket`. The bases are `/v1/agents/sets/{set}/{job}`, `/v1/ci/sets/{set}/environments/{env}` and `/v1/audit/{project}`. All requests must retain a live grant and the same access token. The API derives the service receipt from the purpose, scope and current grant or reader binding.
+
+Use `trust-list SET ENV` for purpose, deadline and suspension reason. Only successful proofs advance a nonzero silence window. The database checks deadlines inline, including when reusing an Agent result or a delegated CI grant. The application polls for overdue policies every five seconds in batches of up to 128 and appends suspensions to the project history. A late check-in cannot automatically reinstate the device. Monitor scheduler errors and database clock health. Denial depends on coordinator and database integrity. A signed verifier response does not force a malicious operator to enforce policy.
+
+### Exercise
 
 To run the isolated exercise, prepare the protected-device lab and build the client's `envarin-protection-test` image as described in `integrations/protection/README.md`. The example starts a temporary network-isolated software TPM. Its helper uses Docker only in this test. Never grant a workload Docker access for attestation.
 
@@ -68,4 +80,4 @@ To run the isolated exercise, prepare the protected-device lab and build the cli
 python3 examples/lab/run.py --client ../envarin --workload-identity --protected-device --attested-device
 ```
 
-The lab tries a wrong AK, verifies ticket isolation and replay prevention, obtains a leased credential, changes PCR 7, and checks that suspension commits with a denied request. It rejects a stale predecessor and retired keys before exercising a fresh owner-approved device and release.
+The lab tries a wrong AK, verifies ticket isolation and replay prevention, obtains a leased credential, changes PCR 7 while a child application runs, and checks that reauthorization stops the child and records the suspension. It rejects a stale predecessor and retired keys before exercising a fresh owner-approved device and release. The CI fixture additionally activates an AK against a synthetic EK certificate, replays a measured boot log and requires an independent signature. The lab tests fresh Agent and witness proofs, silence suspension and denial of cached Agent results and delegated CI grants before the sweep. The verifier shares the isolated TPM container only in this test.

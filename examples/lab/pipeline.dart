@@ -27,6 +27,7 @@ Future<void> pipelineTest(
   final pin = await Workload(dir, 'laptop', machine['unlock']).publicKey(pub);
   const subject = '00000000-0000-4000-8000-000000000006';
   const client = 'lab-schema';
+  final attestation = <String, String>{};
   final schema = File('${dir.path}/contract.json');
   final contract = <String, dynamic>{
     'schemaVersion': 1,
@@ -71,6 +72,7 @@ Future<void> pipelineTest(
         if (revision != null) ...['--revision', revision.toString()],
       ],
       environment: {
+        ...attestation,
         'ENVARIN_POC_DEVICE': Platform.environment['ENVARIN_POC_DEVICE']!,
       },
       includeParentEnvironment: false,
@@ -152,6 +154,25 @@ Future<void> pipelineTest(
     await submit(1);
     await owner.run(authorize(2));
     await deny(service.request('POST', path, data: packet), 409);
+    if (config['lease']?['trust'] != null) {
+      final keys = await monitor(
+        config,
+        owner,
+        set,
+        env,
+        'ci',
+        client,
+        subject,
+        pin,
+        0,
+      );
+      await deny(service.request('GET', path));
+      await submit(1);
+      attestation.addAll(keys);
+      attestation.remove('ENVARIN_VERIFIER_HELPER');
+      await submit(1);
+      attestation.addAll(keys);
+    }
     final blocked = await submit(4);
     check(blocked['status'] == 'blocked', 'Missing required deployment input');
     await edit('entry $set 2 secret $env');
@@ -245,4 +266,47 @@ Future<void> pipelineTest(
     service.close();
     wrong.close();
   }
+}
+
+Future<Map<String, String>> monitor(
+  Json config,
+  User owner,
+  String set,
+  String env,
+  String purpose,
+  String client,
+  String subject,
+  String pin,
+  int index,
+) async {
+  final t = config['lease']['trust'];
+  final file = File(t['file']);
+  String? verifier;
+  if (purpose == 'ci') {
+    stdout.writeln('bind-ci $pin');
+    verifier = stdin.readLineSync()!;
+  }
+  await file.writeAsString(
+    jsonEncode({
+      'pin': pin,
+      'ak': t['keys'][index],
+      'pcrs': '7',
+      'client': client,
+      'subject': subject,
+      'digest': t['new'],
+      'seconds': 45,
+      'silence': 600,
+      'purpose': purpose,
+      if (verifier != null) 'verifier': verifier,
+    }),
+  );
+  await owner.run(
+    'trust-device $set $env ${newIdentifier()} initial ${file.path}',
+  );
+  return {
+    'ENVARIN_QUOTE_HELPER': t['helper'],
+    if (verifier != null) 'ENVARIN_VERIFIER_HELPER': t['verifier'],
+    'ENVARIN_PCRS': '7',
+    'ENVARIN_AK': '0x8100001${index + 1}',
+  };
 }

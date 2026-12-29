@@ -94,11 +94,40 @@ public class AgentResource {
         return checked;
     }
 
+    @Inject WorkloadTrust trust;
+    @HeaderParam("X-Envarin-Ticket") String ticket;
+    @jakarta.ws.rs.core.Context jakarta.ws.rs.core.UriInfo uri;
+    @jakarta.ws.rs.core.Context jakarta.ws.rs.core.Request method;
+
+    private Map<String,Object> identity(UUID id, Map<String,Object> row) {
+        return trust.machine("agent",(UUID)row.get("environment_id"),(String)row.get("agent"),(String)row.get("receipt"));
+    }
+
     private Map<String,Object> live(UUID id) throws Exception {
+        var row = grant(id);
+        trust.check(id,identity(id, row),
+                method.getMethod()+" "+uri.getRequestUri().getRawPath(),ticket);
+        return row;
+    }
+
+    @POST @Path("{id}/attest/start") @Consumes(APPLICATION_JSON)
+    public Response start(@PathParam("id") UUID id, byte[] raw) throws Exception {
+        var row = grant(id);
+        var operation = ConfigPacket.parse(raw,512).path("operation").asText("");
+        return reply(trust.begin(id,identity(id, row),operation));
+    }
+
+    @POST @Path("{id}/attest") @Consumes(APPLICATION_JSON)
+    public Response finish(@PathParam("id") UUID id, byte[] raw) throws Exception {
+        var row = grant(id);
+        return trust.finish(id,identity(id, row),raw);
+    }
+
+    private Map<String,Object> grant(UUID id) throws Exception {
         allow(token.getClaim("scope") instanceof String scope
                 && Arrays.asList(scope.split(" ")).contains("envarin.agent"));
         return db.one("""
-                SELECT j.governance_proof::text,j.agent::text,j.machine::text,j.packet::text,j.receipt,j.result::text,j.expires_at,
+                SELECT j.environment_id,j.governance_proof::text,j.agent::text,j.machine::text,j.packet::text,j.receipt,j.result::text,j.expires_at,
                     j.checked_at IS NULL OR j.checked_at<=clock_timestamp()-interval '6 days' AS due,
                     d.evidence::text AS public
                 FROM agent_job j JOIN config_set s ON s.id=j.set_id AND s.head=j.revision

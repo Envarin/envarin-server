@@ -18,6 +18,7 @@ Future<TestWitness> startWitness(
   String env,
   String ownerPin,
 ) async {
+  final attestation = <String, String>{};
   final identity = config['identities']['witness'];
   final dir = identity['directory'];
   const client = 'lab-witness';
@@ -48,6 +49,7 @@ Future<TestWitness> startWitness(
       config['agent'],
       args,
       environment: {
+        ...attestation,
         'ENVARIN_POC_DEVICE': Platform.environment['ENVARIN_POC_DEVICE']!,
       },
       includeParentEnvironment: false,
@@ -101,6 +103,23 @@ Future<TestWitness> startWitness(
     await invoke(['witness-once', ...assignment], expected);
   }
 
+  if (config['lease']?['trust'] != null) {
+    final device = Workload(Directory(dir), 'laptop', identity['unlock']);
+    final contact = await device.publicKey('$dir/witness.public');
+    final keys = await monitor(
+      config,
+      owner,
+      set,
+      env,
+      'witness',
+      client,
+      subject,
+      contact,
+      2,
+    );
+    await observe(1);
+    attestation.addAll(keys);
+  }
   await observe(0);
   final snapshot = await archive.readAsString();
   final prior = await archive.copy('$dir/prior.jsonl');

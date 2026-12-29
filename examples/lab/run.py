@@ -207,7 +207,9 @@ def run(client, interactive, workspace=False, lease=None):
                GRANT SELECT, UPDATE(lock_marker) ON membership, organization TO delivery_api;
                GRANT SELECT, INSERT, UPDATE, DELETE ON selection_challenge, selected_identity TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(revoked_at) ON member_device TO delivery_api;
-               GRANT SELECT ON secret_rotation, workload_trust TO delivery_api;
+               GRANT SELECT ON secret_rotation, workload_trust, trust_current TO delivery_api;
+               GRANT EXECUTE ON FUNCTION trust_sweep() TO delivery_api;
+               GRANT SELECT, INSERT, UPDATE(observed_at) ON trust_seen TO delivery_api;
                GRANT EXECUTE ON FUNCTION trust_append(jsonb,text) TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(ticket_hash), DELETE ON quote_challenge TO delivery_api;
                GRANT EXECUTE ON FUNCTION rotation_append(jsonb,text) TO delivery_api;
