@@ -37,6 +37,10 @@ The first test uses the frozen public exchange. It checks missing and invalid to
 
 The optional [Dart driver](examples/lab/exchange.dart) creates two in-memory peers in one process. It passes their public pins directly to the trusted provisioning harness. The two service accounts obtain independent tokens and exercise the real HTTP API. The receiver uses the original source pin and receipt held outside the API to verify the response. A successful run reports local decryption of revision 2.
 
+## Backup and secure restoration
+
+The [recovery guide](recovery/README.md) covers encrypted PostgreSQL backups, incremental recovery checkpoints, independent rollback detection and an isolated restore drill. The full lab exercises the recovery path with synthetic data.
+
 ## Configuration sets
 
 Follow the [configuration walkthrough](examples/lab/configuration.md) after provisioning a device. The [sets API](core/src/main/java/io/envarin/server/ConfigResource.java) checks the selected relationship and active device for each request. The [packet verifier](core/src/main/java/io/envarin/server/ConfigPacket.java) checks both signatures before storing data. [Flyway V4](migrations/V4__configuration_sets.sql) adds encrypted revisions, scoped grants and proposed replacements. The lab runtime role can append revisions and update the set head, grant revocation and proposal status.
@@ -112,4 +116,4 @@ The example uses [Keycloak realm import with environment placeholders](https://w
 
 The server sees public keys, signatures, test scope labels, relationship and service identifiers, timing, sizes and ciphertext. Operational events contain the selected route, actor, action and outcome. They cover processed grant decisions. Authentication failures and requests rejected before the resource method are outside that table. The project audit witness covers project administration events. Standalone delivery-slot events remain outside this stream.
 
-This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Delegated approval, hardware attestation, production TLS, backup expiry, restore reconciliation and independent security review remain open.
+This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Delegated approval, hardware attestation, production TLS, backup expiry, continuous replication and independent security review remain open.

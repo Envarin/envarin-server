@@ -165,6 +165,9 @@ Future<TestWitness> startWitness(
   check(stdin.readLineSync() == 'ok', 'Restore threshold fixture');
   await observe(0);
   await verify(prior.path, 2, previous: archive.path);
+  final spare = (await owner.run(
+    'witness-add $project recovery-drill $subject',
+  ))['reader'];
   final scope = '$project $env';
   final policy = 'audit-retention $scope';
   final other = (await owner.run('environment $project AuditIsolation'))['id'];
@@ -177,6 +180,8 @@ Future<TestWitness> startWitness(
   await owner.run('$policy 7');
   await deny(owner.run('$policy 6'), 409);
   await observe(0);
+  stdout.writeln('recovery-base $project $pin $spare');
+  check(stdin.readLineSync() == 'ok', 'Encrypted base backup');
   final frozen = await archive.copy('$dir/frozen.jsonl');
   final expire = 'audit-expire $scope ${frozen.path} $pin';
   await deny(member.run(expire));
@@ -278,6 +283,10 @@ Future<TestWitness> startWitness(
   check(stdin.readLineSync() == 'ok', 'Restore retained proof');
   await observe(0);
   await checkSegment(segment.path, 0);
+  await owner.run('witness-revoke $project $spare');
+  await observe(0);
+  stdout.writeln('recovery-restore');
+  check(stdin.readLineSync() == 'ok', 'Differential restoration');
   await checkSegment(frozen.path, 2);
   await checkSegment(detached.path, 2);
   await checkSegment('$dir/absent', 1);

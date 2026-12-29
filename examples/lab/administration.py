@@ -9,6 +9,7 @@ import tempfile
 from uuid import UUID
 
 import membership
+import recovery_drill
 
 HERE = Path(__file__).resolve().parent
 ROLES = ("owner", "partner", "member")
@@ -92,6 +93,15 @@ def test(client, issuer, api, passwords, restart, sql):
                             policy_id = int(sql("SELECT min(version) FROM change_policy WHERE approvals=1 AND internal_min=0"))
                         count = 2 if message == "alter-threshold" else 1
                         sql(f"UPDATE change_policy SET approvals={count} WHERE version={policy_id}")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message.startswith("recovery-base "):
+                        _, project, pin, reader = message.split()
+                        recovery = recovery_drill.Drill(binary, temp, sql, project, pin, reader)
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message == "recovery-restore":
+                        recovery.complete()
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
                     elif message.startswith("age-events "):
