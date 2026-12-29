@@ -30,14 +30,22 @@ def workspace(client, issuer, api, passwords):
             os.fchmod(stream.fileno(), 0o600)
             stream.write(passwords["LAB_SCHEMA_SECRET"] + "\n")
         print("Temporary lab-schema client secret file:", path)
+        path = Path(temporary) / "lab-agent.secret"
+        with path.open("x") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(passwords["LAB_AGENT_SECRET"] + "\n")
+        print("Temporary lab-agent client secret file:", path)
         input("Press Return here to destroy the disposable lab. ")
 
 
 def test(client, issuer, api, passwords, restart, sql):
     binary = client / "target/release/envarin-device"
     with tempfile.TemporaryDirectory() as temp:
+        agent = Path(temp) / "envarin-agent"
+        sp.run(["dart", "pub", "get", "--enforce-lockfile"], cwd=client / "apps/agent", check=True)
+        sp.run(["dart", "compile", "exe", "apps/agent/bin/envarin_agent.dart", "-o", agent], cwd=client, check=True)
         identities = {}
-        for role in (*ROLES, "personal", "workload", "pipeline"):
+        for role in (*ROLES, "personal", "workload", "pipeline", "agent"):
             root, unlock = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
             directory = str(Path(temp) / role)
             membership.vault(binary, directory, root, unlock)
@@ -55,6 +63,7 @@ def test(client, issuer, api, passwords, restart, sql):
                       env={**os.environ, "ENVARIN_POC_DEVICE": str(binary)}) as peer:
             try:
                 peer.stdin.write(json.dumps(dict(issuer=issuer, api=api, identities=identities,
+                    agent=str(agent), agent_secret=passwords["LAB_AGENT_SECRET"],
                     schema=passwords["LAB_SCHEMA_SECRET"], deployer=passwords["LAB_DEPLOYER_SECRET"], publisher=passwords["LAB_PUBLISHER_SECRET"],
                     cli=str(client / "apps/cli/bin/envarin.dart"))) + "\n")
                 peer.stdin.flush()
@@ -63,13 +72,13 @@ def test(client, issuer, api, passwords, restart, sql):
                         raise RuntimeError("Administration scenario timed out")
                     message = peer.stdout.readline().strip()
                     if message == "check-pipeline":
-                        for table in ("schema_pipeline", "schema_submission", "config_revision", "config_change", "administration_event"):
+                        for table in ("agent_job", "schema_pipeline", "schema_submission", "config_revision", "config_change", "administration_event"):
                             counts = sql(f"""SELECT count(*), count(*) FILTER (WHERE row_to_json(t)::text ~
                                  'PIPELINE_FIXTURE|samplePipeline|fixture-pipeline') FROM {table} t""")
                             total, leaked = counts.split("|")
                             if int(total) == 0 or int(leaked) != 0:
                                 raise RuntimeError(f"Unexpected pipeline storage for {table}")
-                        print("PASS  No fixture names, schemas or values in pipeline, revision, change or event rows")
+                        print("PASS  No fixture names, schemas or values in agent, pipeline, revision, change or event rows")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
                     elif message == "check-changes":

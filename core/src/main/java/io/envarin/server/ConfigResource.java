@@ -26,6 +26,7 @@ import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 public class ConfigResource {
     @Inject AdminDb db;
     @Inject ChangeControl control;
+    @Inject org.eclipse.microprofile.jwt.JsonWebToken token;
     @Inject ProvisionResource invitations;
     @HeaderParam("X-Envarin-Relationship") List<String> selected;
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -255,7 +256,7 @@ public class ConfigResource {
         String source = pid==null ? "edit" : pid.toString();
         var body = ConfigPacket.parse(input,512*1024);
         var updates = body.path("updates");
-        if (!body.isObject() || body.size()!=(body.has("governance")?6:5) || !body.path("scope").isTextual() || !body.path("digest").isTextual() || !updates.isObject() || !updates.has(id.toString())
+        if (!body.isObject() || body.size()!=(body.has("governance")?6:5)+(body.has("agents")?1:0) || !body.path("scope").isTextual() || !body.path("digest").isTextual() || !updates.isObject() || !updates.has(id.toString())
                 || !body.has("signature") || !body.has("previous")) throw new BadRequestException();
         current(JSON.valueToTree(parents).equals(body.get("previous")));
         var packets = new TreeMap<String,ConfigPacket>();
@@ -271,6 +272,8 @@ public class ConfigResource {
             versions.put(field.getKey(),set.revision()+1);
         }
         var scope = body.get("scope").textValue();
+        var jobs = AgentResource.verify(db,project,actor.device(),author.fingerprint(),author.signing(),
+                body.get("agents"),versions,digests);
         String digest = ConfigPacket.verifyBatch(author.signing(),body.path("signature"),project,id,source,scope,parents,digests);
         allow(digest.equals(body.get("digest").textValue()));
         var gate = control.evaluate(actor,target,author.signing(),pid,supplier,body,publishing);
@@ -279,6 +282,7 @@ public class ConfigResource {
         for (var update : packets.entrySet()) {
             append(heads.get(update.getKey()),update.getValue(),actor);
         }
+        for (var job : jobs) job.publish(db,token.getIssuer());
         checkCapacity(project,actor.device());
         if (pid!=null) {
             db.update("UPDATE config_proposal SET state='applied' WHERE id=? AND state='pending'",pid);

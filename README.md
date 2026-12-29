@@ -55,6 +55,10 @@ Follow the [approval walkthrough](examples/lab/changes.md) for per-environment r
 
 Follow the [schema walkthrough](examples/lab/schemas.md) to import application requirements and tighten limits by project and environment. The owner device validates the resolved snapshot. The server verifies the signed decision against the encrypted revision before accepting a new release.
 
+## Customer-operated Agent
+
+Follow the [Agent walkthrough](examples/lab/agent.md) to verify published configurations, preview incoming contracts and refresh one CI authorization with a scoped Keycloak service account.
+
 ## CI/CD schema submissions
 
 Follow the [pipeline walkthrough](examples/lab/pipeline.md) for a dedicated Keycloak service account, encrypted build submissions, compatibility checks, owner approval and deployment readiness. The lab includes a separate lab-schema service identity.

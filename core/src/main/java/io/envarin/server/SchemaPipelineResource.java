@@ -57,6 +57,10 @@ public class SchemaPipelineResource {
         allow(client.matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.CLIENT.equals(client));
         db.one("SELECT id FROM project_environment WHERE id=? AND project_id=? AND owner_device=?",
                 env, set.project(), actor.device());
+        if (!db.rows("""
+                SELECT id FROM agent_job WHERE set_id=? AND revision=? AND environment_id=?
+                  AND packet->'context'->>6=? AND packet->'context'->>7=? AND expires_at>clock_timestamp()
+                """,setId,set.revision(),env,client,subject.toString()).isEmpty()) throw new ClientErrorException(409);
         db.rows("""
                 UPDATE schema_pipeline SET revoked_at=clock_timestamp()
                 WHERE set_id=? AND environment_id=? AND issuer=? AND client_id=? AND subject=?
@@ -77,7 +81,7 @@ public class SchemaPipelineResource {
         sets.owned(setId, actor);
         db.update("""
                 UPDATE schema_pipeline SET revoked_at=clock_timestamp()
-                WHERE id=? AND set_id=? AND revoked_at IS NULL
+                WHERE id=? AND set_id=? AND revoked_at IS NULL AND authority IS NULL
                 """,grant,setId);
         db.event(actor,"schema-revoked",grant);
     }
@@ -86,9 +90,10 @@ public class SchemaPipelineResource {
     public Response grants() throws Exception {
         var set = sets.owned(setId, db.actor(selected));
         return reply(db.rows("""
-                SELECT id,environment_id,client_id,subject,revision,expires_at::text AS expires,
-                    revision=? AND revoked_at IS NULL AND expires_at>clock_timestamp() AS current
-                FROM schema_pipeline WHERE set_id=? ORDER BY created_at DESC LIMIT 100
+                SELECT g.id,g.environment_id,g.client_id,g.subject,g.revision,g.expires_at::text AS expires,j.id AS binding,
+                    g.revision=? AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AS current
+                FROM schema_pipeline g LEFT JOIN agent_job j ON g.authority=j.receipt
+                WHERE g.set_id=? ORDER BY g.created_at DESC LIMIT 100
                 """,set.revision(),setId));
     }
 
@@ -98,8 +103,9 @@ public class SchemaPipelineResource {
         allow(token.getClaim("scope") instanceof String scope
                 && Arrays.asList(scope.split(" ")).contains("envarin.schema"));
         return db.one("""
-                SELECT d.evidence::text AS public,g.machine::text AS machine,g.packet::text AS baseline,g.receipt,g.id
-                FROM schema_pipeline g JOIN config_set s ON s.id=g.set_id
+                SELECT d.evidence::text AS public,g.machine::text AS machine,g.packet::text AS baseline,g.receipt,g.id,
+                    j.agent::text AS agent,j.packet::text AS mandate
+                FROM schema_pipeline g LEFT JOIN agent_job j ON g.authority=j.receipt JOIN config_set s ON s.id=g.set_id
                 JOIN project p ON p.id=s.project_id JOIN organization o ON o.id=p.organization_id
                 JOIN organization_owner a ON a.organization_id=o.id
                 JOIN membership m ON m.id=a.membership_id
@@ -114,9 +120,12 @@ public class SchemaPipelineResource {
 
     private static Map<String,Object> material(Map<String,Object> row) throws Exception {
         var key = JSON.readTree((String)row.get("public"));
-        return Map.of("owner",Map.of("signing",key.get("signing"),"encryption",key.get("encryption")),
+        var result = new HashMap<String,Object>(Map.of("owner",Map.of("signing",key.get("signing"),"encryption",key.get("encryption")),
                 "machine",JSON.readTree((String)row.get("machine")),
-                "packet",JSON.readTree((String)row.get("baseline")));
+                "packet",JSON.readTree((String)row.get("baseline"))));
+        if (row.get("agent")!=null) result.put("authority",Map.of("agent",JSON.readTree((String)row.get("agent")),
+                "packet",JSON.readTree((String)row.get("mandate"))));
+        return result;
     }
 
     @GET @Path("environments/{env}")
@@ -130,16 +139,26 @@ public class SchemaPipelineResource {
     public Response submit(@PathParam("env") UUID env, byte[] raw) throws Exception {
         var grant = active(env);
         var key = JSON.readTree((String)grant.get("machine")).get("signing");
+        ConfigPacket candidate = null;
+        if (grant.get("agent") != null) {
+            var pair = ConfigPacket.parse(raw,160000);
+            if (!pair.isObject() || pair.size()!=2) throw new BadRequestException();
+            candidate = ConfigPacket.verify(JSON.writeValueAsBytes(pair.path("candidate")),"agent-candidate",3,key);
+            raw = JSON.writeValueAsBytes(pair.path("packet"));
+        }
         var packet = ConfigPacket.verify(raw,"ci-submission",4,key);
         var c = packet.context();
         if (!c.get(0).equals(grant.get("id").toString()) || !c.get(1).equals(grant.get("receipt")))
             throw new ClientErrorException(409);
         UUID id = AdminDb.id(c.get(2));
         if (!c.get(3).matches("[0-9a-f]{40}|[0-9a-f]{64}")) throw new BadRequestException();
+        if (candidate!=null)
+            allow(candidate.context().equals(List.of(c.get(1),c.get(2),packet.digest())));
         db.update("""
-                INSERT INTO schema_submission(id,pipeline_id,build,packet,receipt)
-                VALUES (?,?,?,?::jsonb,?) ON CONFLICT DO NOTHING
-                """,id,grant.get("id"),c.get(3),packet.json(),packet.digest());
+                INSERT INTO schema_submission(id,pipeline_id,build,packet,receipt,candidate,candidate_receipt)
+                VALUES (?,?,?,?::jsonb,?,?::jsonb,?) ON CONFLICT DO NOTHING
+                """,id,grant.get("id"),c.get(3),packet.json(),packet.digest(),
+                candidate==null?null:candidate.json(),candidate==null?null:candidate.digest());
         db.event(null,"schema-submitted",id);
         return reply(Map.of("submission",id,"receipt",packet.digest()));
     }
@@ -160,12 +179,15 @@ public class SchemaPipelineResource {
         var actor = db.actor(selected);
         var set = sets.owned(setId, actor);
         var row = db.one("""
-                SELECT d.evidence::text AS public,g.machine::text AS machine,g.packet::text AS baseline,b.packet::text AS candidate
+                SELECT d.evidence::text AS public,g.machine::text AS machine,g.packet::text AS baseline,b.packet::text AS candidate,b.preview::text,
+                    j.agent::text AS agent,j.packet::text AS mandate
                 FROM schema_submission b JOIN schema_pipeline g ON g.id=b.pipeline_id
+                LEFT JOIN agent_job j ON g.authority=j.receipt
                 JOIN member_device d ON d.id=?
                 WHERE b.id=? AND g.set_id=? AND g.revision=? AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
                 """,actor.device(),id,setId,set.revision());
         db.event(actor,"schema-inspected",id);
-        return reply(Map.of("grant",material(row),"packet",JSON.readTree((String)row.get("candidate"))));
+        return reply(Map.of("grant",material(row),"packet",JSON.readTree((String)row.get("candidate")),
+                "preview",JSON.readTree(Objects.toString(row.get("preview"),"null"))));
     }
 }

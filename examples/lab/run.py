@@ -23,7 +23,7 @@ PROJECT, ENVIRONMENT, SLOT, WRITER, READER = [str(uuid4()) for _ in range(5)]
 SOURCE = "e+53hpD++K53C+LOZysh0IBBT065zxLrH9Z1oD0j/vY="
 TARGET = "J7mKLVIaj9KhJKHbmtKHYKzlO5ix33Irl+qehRmw7qU="
 SECRETS = {name: secrets.token_urlsafe(32) for name in
-           ("LAB_OWNER_PASSWORD","LAB_PARTNER_PASSWORD","LAB_DB_PASSWORD", "LAB_MEMBER_PASSWORD", "LAB_PUBLISHER_SECRET", "LAB_DEPLOYER_SECRET", "LAB_OTHER_SECRET","LAB_SCHEMA_SECRET")}
+           ("LAB_OWNER_PASSWORD","LAB_PARTNER_PASSWORD","LAB_DB_PASSWORD", "LAB_MEMBER_PASSWORD", "LAB_PUBLISHER_SECRET", "LAB_DEPLOYER_SECRET", "LAB_OTHER_SECRET","LAB_SCHEMA_SECRET","LAB_AGENT_SECRET")}
 LAB = "envarin-" + secrets.token_hex(6)
 HTTP = request.build_opener(request.ProxyHandler({}))
 
@@ -223,7 +223,9 @@ def run(client, interactive, workspace=False):
                GRANT SELECT, INSERT ON config_release, report_challenge, workload_report, config_export TO delivery_api;
                GRANT UPDATE(revoked_at) ON config_release TO delivery_api;
                GRANT SELECT, INSERT ON schema_pipeline, schema_submission TO delivery_api;
+               GRANT UPDATE(preview) ON schema_submission TO delivery_api;
                GRANT UPDATE(revoked_at) ON schema_pipeline TO delivery_api;
+               GRANT SELECT, INSERT, UPDATE(result,checked_at) ON agent_job TO delivery_api;
                GRANT SELECT, INSERT ON change_policy, change_reviewer, config_change, change_vote TO delivery_api;
                GRANT UPDATE(state) ON config_change TO delivery_api;
                GRANT UPDATE(removed_at) ON change_reviewer TO delivery_api;""")

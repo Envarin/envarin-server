@@ -9,6 +9,8 @@ python3 examples/lab/run.py --client ../envarin
 
 The test uses the real CLI with a dedicated machine key and a Keycloak service account. It checks first submission, approval, blocked inputs, incompatible changes, matching readiness, a pinned revision, tampering, replay, rotation, stale credentials and revocation. It inspects PostgreSQL and CLI output for synthetic plaintext markers.
 
+For automatic renewal after each published revision and an independent preview, see the [customer-operated Agent](agent.md).
+
 ## Manual walkthrough
 
 Start the [administration workspace](administration.md) and select the owner's device. Create a fresh set using `set-new PROJECT` and save its ID as SET. Use the UUID of an environment owned by this device as ENV. The lab prints the location of a temporary file containing the lab-schema client secret. Keep this terminal private.

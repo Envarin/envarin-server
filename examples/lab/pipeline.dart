@@ -218,6 +218,26 @@ Future<void> pipelineTest(
     );
     await owner.run("ci-revoke $set ${current['grant']}");
     await submit(1);
+    await agentTest(
+      owner,
+      member,
+      env,
+      set,
+      config,
+      invite,
+      code,
+      expected,
+      '$client $subject $pin $pub',
+      edit,
+      (status) => submit(status),
+      () async {
+        rule['minLength'] = 40;
+        final result = await submit(3);
+        rule['minLength'] = 10;
+        return result;
+      },
+      service,
+    );
     stdout.writeln('check-pipeline');
     check(stdin.readLineSync() == 'ok', 'Pipeline storage');
   } finally {

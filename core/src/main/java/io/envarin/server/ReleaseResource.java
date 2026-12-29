@@ -59,6 +59,10 @@ public class ReleaseResource {
         allow(client.matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.CLIENT.equals(client));
         db.one("SELECT id FROM project_environment WHERE id=? AND project_id=? AND owner_device=?",
                 env, set.project(), actor.device());
+        if (!db.rows("""
+                SELECT id FROM agent_job WHERE set_id=? AND revision=? AND environment_id=?
+                  AND (expires_at<=clock_timestamp() OR checked_at IS NULL OR checked_at<=clock_timestamp()-interval '7 days')
+                """,setId,set.revision(),env).isEmpty()) throw new ClientErrorException(409);
         db.rows("""
                 UPDATE config_release SET revoked_at=clock_timestamp()
                 WHERE set_id=? AND environment_id=? AND target_id=? AND revoked_at IS NULL RETURNING id

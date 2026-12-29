@@ -12,6 +12,7 @@ part 'references.dart';
 part 'schemas.dart';
 part 'changes.dart';
 part 'pipeline.dart';
+part 'agent.dart';
 
 void check(bool valid, String step) {
   if (!valid) throw StateError(step);
@@ -201,7 +202,7 @@ Future<void> main() async {
     await owner.run('archive $project');
     await deny(direct.run('review $next'));
     stdout.writeln(
-      'PASS  Organization and project administration, targeted invitations, independent verification, approval, key rewrap, encrypted references, typed schemas, CI submission and gates, signed readiness, atomic updates, change policies, distinct approval votes, scoped grants, proposals, exports, deployment, encrypted reports, restart, revocation and archive',
+      'PASS  Organization and project administration, targeted invitations, independent verification, approval, key rewrap, encrypted references, typed schemas, CI submission and gates, scoped Agent validation and renewal, signed readiness, atomic updates, change policies, distinct approval votes, scoped grants, proposals, exports, deployment, encrypted reports, restart, revocation and archive',
     );
   } finally {
     for (final user in users) {

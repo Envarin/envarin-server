@@ -1,0 +1,200 @@
+package io.envarin.server;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.security.Authenticated;
+import jakarta.enterprise.context.RequestScoped;
+import jakarta.inject.Inject;
+import jakarta.transaction.Transactional;
+import jakarta.ws.rs.*;
+import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.jwt.JsonWebToken;
+
+import java.time.Instant;
+import java.util.*;
+
+import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
+
+/** Customer-operated validation only. A service login cannot select the owner,
+ * change the pipeline recipient or authorize a different configuration. */
+@Path("/v1/agents/sets/{set}")
+@Authenticated
+@Produces(APPLICATION_JSON)
+@RequestScoped
+@Transactional(rollbackOn = Exception.class)
+public class AgentResource {
+    @Inject AdminDb db;
+    @Inject JsonWebToken token;
+    @Inject ConfigResource sets;
+    @HeaderParam("X-Envarin-Relationship") List<String> selected;
+    @PathParam("set") UUID setId;
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static Response reply(Object data) {
+        return Response.ok(data).header("Cache-Control", "no-store").build();
+    }
+
+    private static void allow(boolean ok) {
+        if (!ok) throw new ForbiddenException();
+    }
+
+    private static long epoch(String value) {
+        if (!value.matches("[0-9]{10}")) throw new BadRequestException();
+        return Long.parseLong(value);
+    }
+
+    record Job(ConfigPacket packet, String agent, String machine) {
+        void publish(AdminDb db, String issuer) throws Exception {
+            var c = packet.context();
+            db.update("""
+                    INSERT INTO agent_job(id,set_id,revision,environment_id,issuer,client_id,subject,agent,machine,packet,receipt,expires_at)
+                    VALUES (?,?,?,?,?,?,?,?::jsonb,?::jsonb,?::jsonb,?,to_timestamp(?))
+                    """, AdminDb.id(c.get(8)),AdminDb.id(c.get(1)),Integer.parseInt(c.get(2)),AdminDb.id(c.get(3)),
+                    issuer,c.get(11),AdminDb.id(c.get(12)),agent,machine,packet.json(),packet.digest(),epoch(c.get(14)));
+        }
+    }
+
+    // Called while the owner holds all graph locks. Include each input digest
+    // under a disjoint key in the signed batch and the reviewer commitment.
+    static List<Job> verify(AdminDb db, UUID project, UUID device, String owner, JsonNode key, JsonNode jobs,
+                            Map<String,Integer> versions, Map<String,String> digests) throws Exception {
+        var checked = new ArrayList<Job>();
+        if (jobs == null) return checked;
+        if (!jobs.isObject() || jobs.isEmpty()) throw new BadRequestException();
+        for (var item : jobs.properties()) {
+            var data = item.getValue();
+            if (!data.isObject() || data.size()!=3 || !data.has("machine")) throw new BadRequestException();
+            var agent = data.path("agent");
+            var machine = data.path("machine");
+            var input = ConfigPacket.verify(JSON.writeValueAsBytes(data.path("packet")), "agent-input", 15, key);
+            var c = input.context();
+            allow(project.toString().equals(c.get(0)) && versions.containsKey(c.get(1))
+                    && versions.get(c.get(1)).toString().equals(c.get(2)) && owner.equals(c.get(4))
+                    && item.getKey().equals(c.get(8)) && c.get(9).equals(digests.get(c.get(1)))
+                    && MemberProof.contactPin(agent).equals(c.get(10)) && !owner.equals(c.get(10))
+                    && c.get(11).matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.CLIENT.equals(c.get(11)));
+            AdminDb.id(item.getKey());
+            AdminDb.id(c.get(12));
+            long now = Instant.now().getEpochSecond();
+            allow(epoch(c.get(14))>now && epoch(c.get(14))<=now+31*86400);
+            db.one("SELECT id FROM project_environment WHERE id=? AND project_id=? AND owner_device=?",
+                    AdminDb.id(c.get(3)),project,device);
+            if (machine.isNull()) {
+                allow(c.get(13).equals("validate") && c.subList(5,8).equals(List.of("-","-","-")));
+            } else {
+                allow(c.get(13).equals("refresh") && MemberProof.contactPin(machine).equals(c.get(5))
+                        && !c.get(5).equals(c.get(10)) && !c.get(5).equals(owner)
+                        && c.get(6).matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.CLIENT.equals(c.get(6))
+                        && !c.get(6).equals(c.get(11)) && !c.get(7).equals(c.get(12)));
+                AdminDb.id(c.get(7));
+            }
+            digests.put("agent/" + item.getKey(),input.digest());
+            checked.add(new Job(input,agent.toString(),machine.isNull()?null:machine.toString()));
+        }
+        return checked;
+    }
+
+    private Map<String,Object> live(UUID id) throws Exception {
+        allow(token.getClaim("scope") instanceof String scope
+                && Arrays.asList(scope.split(" ")).contains("envarin.agent"));
+        return db.one("""
+                SELECT j.agent::text,j.machine::text,j.packet::text,j.receipt,j.result::text,j.expires_at,
+                    j.checked_at IS NULL OR j.checked_at<=clock_timestamp()-interval '6 days' AS due,
+                    d.evidence::text AS public
+                FROM agent_job j JOIN config_set s ON s.id=j.set_id AND s.head=j.revision
+                JOIN project p ON p.id=s.project_id JOIN organization o ON o.id=p.organization_id
+                JOIN organization_owner a ON a.organization_id=o.id
+                JOIN membership m ON m.id=a.membership_id
+                JOIN member_device d ON d.id=s.holder AND d.membership_id=m.id
+                WHERE j.id=? AND s.id=? AND j.issuer=? AND j.subject::text=? AND j.client_id=?
+                  AND j.expires_at>clock_timestamp() AND m.suspended_at IS NULL AND m.expires_at>clock_timestamp()
+                  AND d.revoked_at IS NULL AND p.archived_at IS NULL AND o.suspended_at IS NULL
+                FOR SHARE OF s,p,m,o,d FOR UPDATE OF j
+                """,id,setId,token.getIssuer(),token.getSubject(),(String)token.getClaim("azp"));
+    }
+
+    @GET @Path("{id}")
+    public Response work(@PathParam("id") UUID id) throws Exception {
+        var row = live(id);
+        var key = JSON.readTree((String)row.get("public"));
+        var job = JSON.createObjectNode();
+        job.set("owner", JSON.valueToTree(Map.of("signing",key.get("signing"),"encryption",key.get("encryption"))));
+        for (var field : List.of("agent","machine","packet"))
+            job.set(field,JSON.readTree(Objects.toString(row.get(field),"null")));
+        var pending = db.rows("""
+                SELECT b.candidate::text FROM schema_submission b JOIN schema_pipeline g ON g.id=b.pipeline_id
+                WHERE g.authority=? AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
+                  AND b.candidate IS NOT NULL AND b.preview IS NULL
+                ORDER BY b.received_at,b.id LIMIT 1
+                """,row.get("receipt"));
+        return reply(Map.of("job",job,"previous",JSON.readTree(Objects.toString(row.get("result"),"null")),
+                "candidate",JSON.readTree(pending.isEmpty()?"null":(String)pending.get(0).get("candidate"))));
+    }
+
+    @POST @Path("{id}/preview") @Consumes(APPLICATION_JSON)
+    public Response preview(@PathParam("id") UUID id, byte[] raw) throws Exception {
+        var row = live(id);
+        var key = JSON.readTree((String)row.get("agent")).get("signing");
+        var packet = ConfigPacket.verify(raw,"agent-preview",3,key);
+        var c = packet.context();
+        allow(c.get(0).equals(row.get("receipt")) && row.get("machine")!=null);
+        db.update("""
+                UPDATE schema_submission b SET preview=?::jsonb FROM schema_pipeline g
+                WHERE b.pipeline_id=g.id AND g.authority=? AND g.revoked_at IS NULL
+                  AND g.expires_at>clock_timestamp() AND b.receipt=? AND b.candidate_receipt=? AND b.preview IS NULL
+                """,packet.json(),c.get(0),c.get(1),c.get(2));
+        db.event(null,"agent-preview",id);
+        return reply(Map.of("receipt",packet.digest()));
+    }
+
+    @POST @Path("{id}") @Consumes(APPLICATION_JSON)
+    public Response complete(@PathParam("id") UUID id, byte[] raw) throws Exception {
+        var row = live(id);
+        var data = ConfigPacket.parse(raw,160000);
+        if (!data.isObject() || data.size()!=2 || !data.has("grant")) throw new BadRequestException();
+        var key = JSON.readTree((String)row.get("agent")).get("signing");
+        var input = JSON.readTree((String)row.get("packet")).get("context");
+        var result = ConfigPacket.verify(JSON.writeValueAsBytes(data.path("result")),"agent-result",5,key);
+        var r = result.context();
+        allow(r.get(0).equals(id.toString()) && r.get(1).equals(input.get(9).textValue()) && r.get(2).equals(row.get("receipt")));
+        if (!Boolean.TRUE.equals(row.get("due")) || Math.abs(epoch(r.get(4))-Instant.now().getEpochSecond())>120)
+            throw new ClientErrorException(409);
+        if (row.get("machine")==null) {
+            allow(data.get("grant").isNull() && r.get(3).equals("-"));
+        } else {
+            var grant = ConfigPacket.verify(JSON.writeValueAsBytes(data.path("grant")),"ci-grant",10,key);
+            var c = grant.context();
+            for (int i=0;i<10;i++) if (i!=8) allow(c.get(i).equals(input.get(i).textValue()));
+            allow(r.get(3).equals(grant.digest()));
+            UUID env = AdminDb.id(c.get(3)), subject = AdminDb.id(c.get(7)), grantId = AdminDb.id(c.get(8));
+            db.rows("""
+                    UPDATE schema_pipeline SET revoked_at=clock_timestamp()
+                    WHERE set_id=? AND environment_id=? AND issuer=? AND client_id=? AND subject=?
+                      AND revoked_at IS NULL RETURNING id
+                    """,setId,env,token.getIssuer(),c.get(6),subject);
+            db.update("""
+                    INSERT INTO schema_pipeline(id,set_id,revision,environment_id,issuer,client_id,subject,machine,packet,receipt,authority,expires_at)
+                    VALUES (?,?,?,?,?,?,?,?::jsonb,?::jsonb,?,?,least(?,clock_timestamp()+interval '7 days')) ON CONFLICT DO NOTHING
+                    """,grantId,setId,Integer.parseInt(c.get(2)),env,token.getIssuer(),c.get(6),subject,
+                    row.get("machine"),grant.json(),grant.digest(),row.get("receipt"),row.get("expires_at"));
+            db.event(null,"agent-ci-refresh",grantId);
+        }
+        // Use the signed time for both the Agent and server renewal windows.
+        db.update("UPDATE agent_job SET result=?::jsonb,checked_at=to_timestamp(?) WHERE receipt=?",
+                result.json(),epoch(r.get(4)),row.get("receipt"));
+        db.event(null,"agent-validated",id);
+        return reply(Map.of("receipt",result.digest()));
+    }
+
+    @GET @Path("environments/{env}")
+    public Response evidence(@PathParam("env") UUID env) throws Exception {
+        var set = sets.owned(setId,db.actor(selected));
+        var reports = new TreeMap<String,JsonNode>();
+        for (var row : db.rows("""
+                SELECT id,result::text FROM agent_job WHERE set_id=? AND revision=? AND environment_id=?
+                  AND expires_at>clock_timestamp() AND checked_at>clock_timestamp()-interval '7 days'
+                """,setId,set.revision(),env))
+            reports.put(row.get("id").toString(),JSON.readTree((String)row.get("result")));
+        return reply(reports);
+    }
+}
