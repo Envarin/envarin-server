@@ -1,40 +1,19 @@
 #!/usr/bin/env python3
 """Threshold recovery with separate writer, administrator and destination devices."""
 import argparse
-import base64
 import fcntl
 import getpass
-import hashlib
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
 import time
 from uuid import UUID, uuid4
 
+import health
 import recover as db
 from recover import digest, encode, persist, read, require
-
-
-def pin(contact):
-    # Rust serializes the public key in declaration order.
-    signing = contact["signing"]
-    data = [{"ed25519": signing["ed25519"], "ml_dsa_65": signing["ml_dsa_65"]}, contact["encryption"]]
-    return base64.b64encode(hashlib.sha256(encode(data)).digest()).decode()
-
-
-def replace(path, value):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-        handle.write(encode(value))
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(handle.name, path)
-    fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+from lifecycle import Lifecycle, observed, pin, replace
 
 
 def catalog(state, receipts):
@@ -84,7 +63,7 @@ def contact(device, vault, label, fingerprint, password):
     return json.loads(db.native(device, command, password.encode() + b"\n"))
 
 
-class Manager:
+class Manager(Lifecycle):
     def __init__(self, config, device, vault=None, label=None, password=None, execute=db.sql):
         self.cfg = config
         self.device, self.vault, self.label = device, vault, label
@@ -104,13 +83,16 @@ class Manager:
                 "Witness must be independent")
         for field in ("backup_seconds", "exercise_seconds", "max_age", "full_every"):
             require(type(config[field]) is int and 0 < config[field] < 2**31, "Invalid schedule")
+        self.interval = config.get("rotation_seconds")
+        require(self.interval is None or (type(self.interval) is int and 0 < self.interval < 2**31),
+                "Invalid rotation interval")
         self.retention=config.get("retention_seconds")
         require(self.retention is None or (type(self.retention) is int and self.retention > 0),
                 "Invalid retention minimum")
         self.binding = digest(encode([self.deployment, self.policy]))
 
-    def crypt(self, op, parent, payload, actor=None, request=None, votes=None):
-        private = op not in ("v2-verify","v2-expire")
+    def crypt(self, op, parent, payload, actor=None, request=None, votes=None, new_parent=None):
+        private = op not in ("v2-verify","v2-expire","v2-transition")
         cmd = ["backup", op, self.deployment, parent, pin(actor) if actor else self.writer]
         prefix = b""
         if private:
@@ -120,7 +102,7 @@ class Manager:
             cmd.extend([str(self.vault), self.label])
             prefix = self.secret.encode() + b"\n"
         if op.startswith("v2-"):
-            prefix += encode(dict(policy=self.policy, request=request, votes=votes)) + b"\n"
+            prefix += encode(dict(policy=self.policy, request=request, votes=votes, new_parent=new_parent)) + b"\n"
         return db.native(self.device, cmd, prefix + payload)
 
     def packages(self, chain):
@@ -175,7 +157,9 @@ class Manager:
                 persist(directory/archive.name, read(archive, 64*1024*1024))
             persist(directory/"catalog.enc", metadata)
             point = dict(binding=self.binding, chain=chain+[key], time=now, catalog=digest(metadata),
-                         retain_until=now+self.retention if self.retention else None)
+                         observed=observed(self.policy, now, head.get("observed")),
+                         key_start=head.get("key_start", head.get("time", now)),
+                         retired=head.get("retired", []), retain_until=now+self.retention if self.retention else None)
             persist(directory/"point.json", encode(point))
             if first:
                 persist(self.head, encode(point))
@@ -183,9 +167,12 @@ class Manager:
                 replace(self.head, point)
         return dict(status="incremental" if chain else "full", checkpoint=key, time=now)
 
-    def start(self, purpose, head, now):
+    def start(self, purpose, head, now, successor=None):
         request = dict(id=str(uuid4()), purpose=purpose, checkpoint=head["chain"][-1],
                        issued=now, expires=now+86400)
+        if successor is not None:
+            request["successor"] = successor
+            self.crypt("v2-transition", request["checkpoint"], b"", request=request)
         directory = self.register/request["id"]
         directory.mkdir(mode=0o700)
         persist(directory/"request.json", encode(request))
@@ -195,7 +182,7 @@ class Manager:
         directory = self.register/str(UUID(identifier))
         request = json.loads(read(directory/"request.json"))
         require(request["id"] == identifier and request["issued"] <= now < request["expires"]
-                and request["purpose"] in ("exercise", "restore", "expire"), "Invalid or expired request")
+                and request["purpose"] in ("exercise", "restore", "expire", "rotate"), "Invalid or expired request")
         require(not (directory/"consumed").exists(), "Already used")
         return directory, request
 
@@ -264,7 +251,10 @@ class Manager:
             self.crypt("v2-expire", parent, package, request=request, votes=[v[index] for v in ballots])
         files = []
         for key in reversed(chain):
-            files.extend([self.store/(key+".enc"), self.register/key/"catalog.enc"])
+            files.append(self.store/(key+".enc"))
+            # Migrated intermediate deltas have no independent writer catalog.
+            if "catalog" in self.point(key):
+                files.append(self.register/key/"catalog.enc")
             files.extend((self.register/key).glob("*.jsonl"))
         require(all(p.is_file() and not p.is_symlink() for p in files), "Incomplete generation")
         persist(directory/"consumed", encode(dict(time=now, checkpoint=request["checkpoint"])))
@@ -275,11 +265,7 @@ class Manager:
         persist(directory/"result.json", encode(result))
         return result
 
-    def finish(self, identifier, checkpoint, purpose, now):
-        directory, request = self.request(identifier, now)
-        require(request["checkpoint"] == checkpoint and request["purpose"] == purpose,
-                "Wrong checkpoint or destination")
-        chain = self.point(checkpoint)["chain"]
+    def ballots(self, directory, chain):
         ballots = []
         for slot in range(len(self.policy["admins"])):
             path = directory/f"{slot}.vote"
@@ -287,6 +273,14 @@ class Manager:
                 votes = json.loads(read(path))
                 require(len(votes)==len(chain) and all(v["slot"] == slot for v in votes), "Invalid contribution")
                 ballots.append(votes)
+        return ballots
+
+    def finish(self, identifier, checkpoint, purpose, now, *, candidate=False):
+        directory, request = self.request(identifier, now)
+        require(request["checkpoint"] == checkpoint and request["purpose"] == purpose,
+                "Wrong checkpoint or destination")
+        chain = self.point(checkpoint)["chain"]
+        ballots = self.ballots(directory, chain)
         if len(ballots) < self.policy["threshold"]:
             return dict(status="awaiting-approval", request=identifier, checkpoint=checkpoint,
                         purpose=purpose, received=len(ballots), required=self.policy["threshold"])
@@ -306,12 +300,17 @@ class Manager:
         # Consume before any database mutation. A failed operation requires fresh approval.
         persist(directory/"consumed", encode(dict(time=now, checkpoint=checkpoint)))
         db.restore(self.execute, state, streams, exercise=exercise)
+        if candidate:
+            receipt = self.crypt("v2-receipt", checkpoint, encode(catalog(state, receipts)),
+                                 self.policy["exercise"], request)
+            persist(directory/"receipt.enc", receipt)
         result = dict(status="exercised" if exercise else "restored-offline", time=now,
                       request=identifier, checkpoint=checkpoint, approvals=len(ballots))
         persist(directory/"result.json", encode(result))
         return result
 
-    def dispatch(self, action, *, latest=None, request=None, person=None, purpose=None, retire=None, now=None):
+    def dispatch(self, action, *, latest=None, request=None, person=None, purpose=None, retire=None,
+                 compromised=None, candidate=None, now=None):
         now = int(time.time()) if now is None else now
         # The protected control directory is separate from the backup store.
         with (self.register/"lock").open("a") as lock:
@@ -323,6 +322,12 @@ class Manager:
             head = json.loads(read(self.head))
             key = head["chain"][-1]
             require(head == self.point(key) and head["time"] <= now, "Invalid register or clock rollback")
+            monitor = action == "health"
+            if monitor:
+                action = "status"
+            lifecycle = self.lifecycle(action, head, now, latest, request, person, compromised, candidate)
+            if action != "status" and lifecycle is not None:
+                return lifecycle
             if action == "capture":
                 return self.capture(head, now)
             if action in ("expire-request","expire") or (action=="approve" and purpose=="expire"):
@@ -336,6 +341,7 @@ class Manager:
                 return self.approve(request,retire,"expire",person,now)
             if action == "approve":
                 require(latest and person and request and purpose, "Confirm request, person, purpose and checkpoint")
+                require(purpose in ("exercise", "restore"), "Use dedicated rotation workflow")
                 require(purpose != "restore" or latest == key, "Stale recovery request")
                 return self.approve(request, latest, purpose, person, now)
             if action in ("request", "restore", "verify"):
@@ -351,53 +357,73 @@ class Manager:
 
             state = self.register/"exercise.json"
             last = json.loads(read(state)) if state.exists() else {}
+            if last.get("binding", self.binding) != self.binding:
+                last = {}
             require(last.get("time", 0) <= now, "Exercise clock rollback")
             due = "time" not in last or now >= last["time"] + self.cfg["exercise_seconds"]
             if action == "status":
-                return dict(checkpoint=key, backup_age=now-head["time"],
+                status = dict(**lifecycle, checkpoint=key, backup_age=now-head["time"],
                             backup_due=now >= head["time"] + self.cfg["backup_seconds"],
                             exercise_due=due, last_exercise=last.get("time"), pending=last.get("pending"))
+                return health.report(self, head, now, latest, status) if monitor else status
             require(action == "exercise", "Unknown operation")
             if not due:
                 return dict(status="not-due", checkpoint=key)
             pending = last.get("pending")
             if not pending or pending["expires"] <= now or (self.register/str(UUID(pending["id"]))/"consumed").exists():
                 pending = self.start("exercise", head, now)
+                last["binding"] = self.binding
                 last["pending"] = pending
                 replace(state, last)
             result = self.finish(pending["id"], pending["checkpoint"], "exercise", now)
             if result["status"] == "exercised":
-                replace(state, result)
+                replace(state, dict(result, binding=self.binding))
             return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["contact", "init", "capture", "status", "verify", "exercise",
-                                           "request", "approve", "restore", "expire-request", "expire"])
+    parser.add_argument("action", choices=["contact", "init", "capture", "status", "health", "verify", "exercise",
+                                           "request", "approve", "restore", "expire-request", "expire", *Lifecycle.actions])
     parser.add_argument("--config", type=Path)
     parser.add_argument("--device", required=True, type=Path)
     parser.add_argument("--vault", type=Path)
     parser.add_argument("--label")
     parser.add_argument("--pin")
     parser.add_argument("--latest")
+    parser.add_argument("--feed", type=Path)
     parser.add_argument("--retire")
+    parser.add_argument("--candidate")
     parser.add_argument("--request")
     parser.add_argument("--person")
     parser.add_argument("--purpose", choices=["exercise", "restore", "expire"])
     args = parser.parse_args()
+    require(not args.feed or (args.action=="health" and args.latest), "Feed requires health and --latest")
     if args.action == "contact":
         require(args.vault and args.label and args.pin, "Supply vault, label and device pin")
         return contact(args.device, args.vault, args.label, args.pin, read_secret())
+    if args.action == "health":
+        try:
+            require(args.config, "Supply protected local policy")
+            report = Manager(json.loads(read(args.config)), args.device).dispatch("health", latest=args.latest)
+            if args.feed:
+                health.publish(args.feed, report)
+            return report
+        except (db.Rejected, OSError, ValueError, IndexError, KeyError, TypeError, db.sp.SubprocessError):
+            return dict(profile=health.PROFILE, status="unknown", critical=[], warnings=[],
+                        unknown=["monitor-unavailable"])
     require(args.config, "Supply protected local policy")
     manager = Manager(json.loads(read(args.config)), args.device, args.vault, args.label)
     return manager.dispatch(args.action, latest=args.latest, request=args.request,
-                            person=args.person, purpose=args.purpose, retire=args.retire)
+                            person=args.person, purpose=args.purpose, retire=args.retire, compromised=args.pin, candidate=args.candidate)
 
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(main()))
+        result = main()
+        print(json.dumps(result))
+        if result.get("profile") == health.PROFILE:
+            sys.exit(health.EXIT[result["status"]])
     except db.Rejected as error:
         sys.exit(str(error))
     except (OSError, ValueError, IndexError, KeyError, TypeError, db.sp.SubprocessError, EOFError):

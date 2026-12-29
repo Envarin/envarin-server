@@ -10,6 +10,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConfigPacketTest {
     @Test
+    void suiteChangeRequiresGlobalEditAndCannotDowngrade() {
+        assertTrue(ConfigPacket.acceptsRevision(false, "edit", "all", "edit:cc1"));
+        assertTrue(ConfigPacket.acceptsRevision(true, "resolve", "env", "resolve:cc1"));
+        assertFalse(ConfigPacket.acceptsRevision(false, "resolve", "all", "resolve:cc1"));
+        assertFalse(ConfigPacket.acceptsRevision(false, "edit", "env", "edit:cc1"));
+        assertFalse(ConfigPacket.acceptsRevision(true, "edit", "all", "edit"));
+        assertFalse(ConfigPacket.acceptsRevision(false, "edit", "all", "edit:unknown"));
+    }
+
+    @Test
     void requiresCanonicalExplicitRights() {
         assertEquals(List.of("config.read", "secret.name", "secret.write"),
                 ConfigPacket.rights("config.read,secret.name,secret.write"));

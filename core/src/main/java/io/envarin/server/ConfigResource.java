@@ -92,12 +92,16 @@ public class ConfigResource {
         return new Author((String)device.get("fingerprint"),key);
     }
 
-    private ConfigPacket prepare(SetInfo set, Author author, byte[] input, String source) throws Exception {
+    private ConfigPacket prepare(SetInfo set, Author author, byte[] input, String source, String scope) throws Exception {
         var packet = ConfigPacket.verify(input,"revision",6,author.signing());
         int next = Math.addExact(set.revision(),1);
         var c = packet.context();
         allow(c.get(0).equals(set.project().toString()) && c.get(1).equals(set.id().toString())
-                && c.get(3).equals(author.fingerprint()) && c.get(5).equals(source));
+                && c.get(3).equals(author.fingerprint()));
+        boolean previous = set.revision() > 0 && ((String) db.one("""
+                SELECT packet->'context'->>5 AS reason FROM config_revision WHERE set_id=? AND revision=?
+                """,set.id(),set.revision()).get("reason")).endsWith(":cc1");
+        allow(ConfigPacket.acceptsRevision(previous, source, scope, c.get(5)));
         current(c.get(2).equals(Integer.toString(next)) && c.get(4).equals(set.digest()));
         return packet;
     }
@@ -141,7 +145,7 @@ public class ConfigResource {
         owner(actor,project);
         lockGraph(project,actor.device());
         var set = new SetInfo(id,project,actor.device(),0,"initial");
-        append(set,prepare(set,author(actor),input,"edit"),actor);
+        append(set,prepare(set,author(actor),input,"edit","all"),actor);
         checkCapacity(project,actor.device());
         control.invalidate(project,actor.device());
         return reply(Map.of("set",id,"revision",1));
@@ -153,6 +157,16 @@ public class ConfigResource {
         owner(actor,project);
         return reply(db.rows("SELECT id,head FROM config_set WHERE project_id=? AND holder=? ORDER BY id",
                 project,actor.device()));
+    }
+
+    // Only the active holder receives its own encrypted heads. Environment
+    // applicability is evaluated inside the owner's native vault.
+    @GET @Path("projects/{project}/inventory")
+    public Response inventory(@PathParam("project") UUID project) throws Exception {
+        var actor = db.actor(selected);
+        owner(actor, project);
+        lockGraph(project, actor.device());
+        return reply(CryptoInventory.read(db, project, actor.device()));
     }
 
     @POST @Path("{set}/exports/{version}/{env}/{format}/{source}")
@@ -266,7 +280,7 @@ public class ConfigResource {
             var set = heads.get(field.getKey());
             allow(set!=null);
             String reason = set.id().equals(id) ? source : "resolve";
-            var packet = prepare(set,author,JSON.writeValueAsBytes(field.getValue()),reason);
+            var packet = prepare(set,author,JSON.writeValueAsBytes(field.getValue()),reason,body.path("scope").textValue());
             packets.put(field.getKey(),packet);
             digests.put(field.getKey(),packet.digest());
             versions.put(field.getKey(),set.revision()+1);

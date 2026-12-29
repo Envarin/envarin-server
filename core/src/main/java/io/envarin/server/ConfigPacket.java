@@ -72,6 +72,12 @@ record ConfigPacket(List<String> context, String json, String digest) {
         }
     }
 
+    // Only a signed owner edit covering every environment can change suites.
+    static boolean acceptsRevision(boolean previousChaCha, String source, String scope, String reason) {
+        if (reason.equals(source)) return !previousChaCha;
+        return reason.equals(source + ":cc1") && (previousChaCha || ("edit".equals(source) && "all".equals(scope)));
+    }
+
     static ConfigPacket verify(byte[] raw, String purpose, int count, JsonNode key) {
         try {
             var doc = parse(raw);

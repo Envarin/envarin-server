@@ -41,7 +41,7 @@ Assemble the following protected JSON configuration. Replace each contact placeh
 }
 ```
 
-These example intervals give hourly captures, a new full after 24 packages and weekly restore exercises. Each package has a 90-day minimum retention. The explicit hold prevents deletion. Omitting the retention period keeps the chain indefinitely. Configure a separate witness for every project. Keep the roster identical on the different hosts. Changing the roster, threshold or a role key requires a new protected register and full chain. Keep the old quorum available until prior backups have been retired.
+These example intervals give hourly captures, a new full after 24 packages and weekly restore exercises. Each package has a 90-day minimum retention. The explicit hold prevents deletion. Omitting the retention period keeps the chain indefinitely. Configure a separate witness for every project. Keep the roster identical on the different hosts. Use the [key rotation workflow](#rotate-backup-keys) to change devices or raise the threshold. Keep the old quorum available until prior backups have been retired.
 
 Create both directories beforehand. Place the encrypted store and the protected customer register under separate administrative control. The register contains sensitive witness metadata, an encrypted writer catalog, requests, encrypted contributions and results. The lab uses a shared POSIX filesystem supporting exclusive locks, hard links and atomic renames. Protect it against unauthorized changes, deletion and rollback. Preserve it separately with the local policy and the latest checkpoint digest. A process with unrestricted register or storage access can disrupt the workflow. Enforce role permissions outside this prototype. Keep each private vault on its own host.
 
@@ -110,6 +110,102 @@ expiry=(--latest "$LATEST" --retire "$OLD")
 
 Expiration votes contain no recovery shares. The manager removes the closed chain's local encrypted packages, catalogs and saved witness copies. It retains checkpoint metadata, approvals and the outcome. Multi-file removal is not atomic. Investigate a consumed request without a result before taking further action. Independently retained archives, storage replicas and third-party copies have separate lifetimes.
 
+## Rotate backup keys
+
+Manage one key policy per deployment. Set an optional top-level `rotation_seconds` (for example 7776000 for 90 days). The timer starts at initialization or activation. For a register created before this feature, the current capture timestamp is the starting point. Ordinary full and incremental captures preserve that start time.
+
+Prepare the incoming devices independently. Add a top-level `successor` object to each host's protected config. Copy the complete current policy, including all public contacts, then edit that copy.
+
+- Add `"epoch": 1` for the first transition. Increment by exactly one thereafter.
+- Set `"suite": "aes256"` to retain the initial recipient algorithm or `"suite": "chacha20"` to migrate the HPKE envelopes. The latter is a one-way change in this profile. Payload encryption remains AES-256-GCM.
+- Provision a fresh writer. To replace a custodian, substitute a verified person UUID and new device contact in `admins`. A returning person may retain their UUID with new keys. Preserve or increase the threshold. Assign fresh keys to any other changed role.
+- Compare the entire ordered roster, role pins, suite and threshold through a separate authenticated channel. Never put private credentials in this file.
+
+The existing capture poll starts a rotation when due. It returns `rotation-pending` and the request UUID. Captures pause until activation, including when a due rotation lacks a valid successor. Alert on overdue backups and pre-provision the next policy. During routine rotation the original quorum can still restore the active generation. Use `status` for the next deadline, current phase, eligible custodian count and quorum deficit. To start early, or after an incident, use the first command below.
+
+Use the Bash variables from the scheduling section. `LATEST` is the independently confirmed **active** digest. Keep that value until activation. Each host uses its own vault and local copy of the public policy.
+
+```bash
+"${control[@]}" rotate "${common[@]}" --latest "$LATEST"
+# Set ROTATION to the rotation request UUID, including for scheduled requests.
+rotation=(--latest "$LATEST" --request "$ROTATION")
+# Each current custodian
+"${control[@]}" rotate-approve "${common[@]}" "${local_device[@]}" "${rotation[@]}" --person "$PERSON"
+# Incoming writer
+"${control[@]}" stage "${common[@]}" "${local_device[@]}" "${rotation[@]}"
+# Independently confirm the checkpoint returned by stage on each host.
+trial=("${rotation[@]}" --candidate "$CANDIDATE")
+# Each incoming custodian
+"${control[@]}" prove-approve "${common[@]}" "${local_device[@]}" "${trial[@]}" --person "$PERSON"
+# Incoming exercise destination with an empty isolated database
+PGSERVICE=envarin_exercise "${control[@]}" prove "${common[@]}" "${local_device[@]}" "${trial[@]}"
+# Incoming writer
+"${control[@]}" activate "${common[@]}" "${local_device[@]}" "${trial[@]}"
+```
+
+Staging re-encrypts the active full and all its increments with fresh content keys. The incoming writer processes recovered rows in the native device process. The incoming quorum authorizes a rollback-only database import. The exercise host signs an encrypted catalog for the incoming writer. Activation verifies the candidate packages and receipt before switching the protected head. Save the new digest independently. Promote `successor` to `policy` on all hosts, remove the used proposal, update the writer vault and run `verify` and a due capture. The previous config will fail closed. Provision the next successor before the next deadline.
+
+Finish within the original 24-hour rotation window. For an expired or consumed failed trial, run `rotate --latest "$LATEST" --request "$ROTATION"` to start again with new approvals. A due capture poll also replaces expired non-emergency requests. A failed stage can leave inactive encrypted artifacts. Investigate these under the retention policy. Earlier epochs retain their original protection. The active manager cannot expire a different policy's archives. Keep independent historical policies, custody and retention controls. Rotation does not erase any copies.
+
+### Respond to a suspected compromise
+
+Report the affected active or pending device using the incident operator's protected register access.
+
+```bash
+"${control[@]}" compromise "${common[@]}" --latest "$LATEST" --pin "$AFFECTED_DEVICE_PIN"
+```
+
+This suspends managed captures, restoration, expiration and ordinary approvals, and cancels any in-flight migration. Report all affected devices. Isolate the hosts and remove their storage access separately. Preserve evidence and confirm the last trustworthy checkpoint before proceeding. Prepare a clean successor excluding all affected key material and run the rotation workflow. Only unaffected current custodians count. If fewer than the threshold survive, this workflow cannot recover the backup. There is no emergency quorum reduction.
+
+The register is the enforcement point. Limit write access and monitor for rollback independently. A stolen key, old contributions and copies outside this manager cannot be recalled. Investigate exposed data and replace affected application credentials separately.
+
 ## Exercise the implementation
 
 Run `python3 -m unittest discover -s recovery` and the [full disposable lab](README.md#run-the-drill). The [managed drill](../examples/lab/managed_drill.py) uses real independent vaults, a two-of-three policy, accelerated due times and isolated PostgreSQL targets. No customer data or permanent scheduled jobs are involved.
+
+## Monitor backup key health
+
+Run this read-only check on a customer monitor with access to the register, backup store, native device executable and protected public configuration. It needs no device vault, password or database connection. Supply the last independently recorded active checkpoint.
+
+```bash
+python3 recovery/managed.py health --device "$DEVICE" --config "$CONFIG" --latest "$LATEST"
+```
+
+The monitor verifies each package digest, link and writer signatures against the configured policy. It also checks a staged chain against the independently configured successor when present. It can run during a compromise hold. It never schedules a request or contributes a vote. The manager serializes reads with updates, so retry a busy register and alert on persistent failures.
+
+Optionally add the following object to the top level of the manager config. The example uses 14 days of warning and a customer decision to deprecate AES recipient envelopes. The default window is seven days and the default list is empty. Allowed suite IDs are `aes256` and `chacha20`.
+
+```json
+{
+  "health": {
+    "warning_seconds": 1209600,
+    "deprecated_suites": ["aes256"]
+  }
+}
+```
+
+| Exit | Status | Operator response |
+|---|---|---|
+| 0 | ok | Archive the observation with the independent checkpoint. |
+| 1 | warning | Review upcoming rotation, deprecated suites, pending steps, spare custody and overdue jobs. |
+| 2 | critical | Investigate a mismatch, unverified chain, incident hold, quorum loss, incomplete exercise or overdue rotation. |
+| 3 | unknown | Restore missing evidence, schedule or monitor access. Retry and check the monitor itself. |
+
+Treat any missing or invalid JSON output as a monitor failure. All findings remain visible when a more severe status takes priority. The active epoch age measures time since initialization or activation. Per-device ages measure first observation in this register and survive writer rotations for retained contacts. Registers created before observation tracking report unknown ages until the next capture or activation. Actual key generation dates are unavailable.
+
+`eligible` counts distinct roster members remaining after incident exclusions. It cannot prove who is online or able to unlock their vault. `exercise-recorded` means the protected register contains a matching trial outcome. Only activation verifies the encrypted receipt with the incoming writer. Coverage describes the active and proposed chains. It excludes historical copies, storage replicas and configuration owner envelopes. For environment-level migration and service contacts use the matching client checkout's `crypto-health` command.
+
+Keep reports private. Device fingerprints and custody metadata are operationally sensitive. Supply an independent checkpoint from outside the backup store and register. Omitting `--latest` leaves rollback confirmation unknown.
+
+## Publish incident observations
+
+The matching client checkout's `protocol/incidents-v1.md` describes the customer Agent, its local policy, notification routes, incident commands and independent checkpoints. Configure a separate stream per deployment. Run this command periodically from the trusted monitoring host.
+
+```sh
+python3 recovery/managed.py health --device "$DEVICE" --config "$CONFIG" \
+  --latest "$LATEST" --feed "$PRIVATE_FEED"
+```
+
+The feed contains the deployment UUID, timestamp, status and fixed finding codes. The full report remains on standard output and should stay private. Use a dedicated path in a private directory. Only the trusted producer should have write access. The file is atomically replaced and rejects older timestamps and different deployment IDs. The backup feed is unsigned. The customer Agent signs its observations in a separate incident journal. A failed producer can leave the prior observation in place until the freshness deadline. Monitor the producer exit status independently.
+
+Run `python3 examples/lab/incident_drill.py ../envarin` after building both native client executables for the standalone synthetic exercise. It uses disposable vaults and local inboxes.

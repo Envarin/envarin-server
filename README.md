@@ -39,7 +39,7 @@ The optional [Dart driver](examples/lab/exchange.dart) creates two in-memory pee
 
 ## Backup and secure restoration
 
-The [recovery guide](recovery/README.md) covers encrypted PostgreSQL backups, incremental recovery checkpoints, independent rollback detection and an isolated restore drill. The [managed workflow](recovery/managed.md) adds threshold approvals, scheduled captures, periodic exercises and authorized expiration of closed backup chains. The full lab exercises both recovery paths with synthetic data.
+The [recovery guide](recovery/README.md) covers encrypted PostgreSQL backups, incremental recovery checkpoints, independent rollback detection and an isolated restore drill. The [managed workflow](recovery/managed.md) adds threshold approvals, scheduled captures, periodic exercises and authorized expiration of closed backup chains. [Backup key rotation](recovery/managed.md#rotate-backup-keys) covers custodian changes, compromised devices and verified suite migration. The full lab exercises both recovery paths with synthetic data.
 
 ## Configuration sets
 

@@ -20,8 +20,8 @@ class ManagedDrill:
         self.binary = binary
         self.sql = sql
         self.devices = {}
-        contacts = {}
-        for role in ("writer", "restore", "exercise", "alice", "bob", "carol"):
+        self.contacts = contacts = {}
+        for role in ("writer", "restore", "exercise", "alice", "bob", "carol", "next", "dana"):
             vault = home/role
             password = secrets.token_urlsafe(24)
             membership.vault(binary, str(vault), secrets.token_urlsafe(24), password)
@@ -97,11 +97,12 @@ class ManagedDrill:
         check(not (writer.store/(previous+".enc")).exists())
         check((writer.store/(latest+".enc")).is_file())
         print("PASS  Full rollover, recurring exercise, active chain protection, hold and quorum expiration")
+        latest = self.rotate(target)
         restore = self.manager("restore", target)
         request = restore.dispatch("request", latest=latest)["id"]
         check(restore.dispatch("restore", latest=latest, request=request)["received"] == 0)
         self.approve("alice", request, latest, "restore")
-        self.approve("carol", request, latest, "restore")
+        self.approve("dana", request, latest, "restore")
         check(restore.dispatch("restore", latest=latest, request=request)["status"] == "restored-offline")
         check(target("SELECT count(*) FROM audit_index WHERE expired_by IS NOT NULL") == "2")
         check(target("SELECT count(*) FROM delivery_grant WHERE revoked_at IS NULL") == "0")
@@ -112,6 +113,77 @@ class ManagedDrill:
         else:
             raise RuntimeError("Repeated recovery accepted")
         print("PASS  Scheduled incremental backup, 2-of-3 recovery, rollback-only exercise and independent restore")
+
+    def rotate(self, target):
+        writer = self.manager("writer")
+        # Migrate both a full and an incremental package.
+        latest = writer.dispatch("capture")["checkpoint"]
+        self.people["dana"] = str(uuid4())
+        replacement = dict(person=self.people["dana"], device=self.contacts["dana"])
+        policy = self.config["policy"]
+        successor = dict(policy, epoch=1, suite="chacha20", writer=self.contacts["next"],
+                         admins=policy["admins"][:2]+[replacement])
+        self.config.update(successor=successor, rotation_seconds=1)
+        writer = self.manager("writer")
+        check(writer.dispatch("status")["rotation_due"])
+        pending = writer.dispatch("capture")
+        check(pending["status"] == "rotation-pending")
+        check(writer.dispatch("capture") == dict(pending, candidate=None, proof=None))
+        old = dict(latest=latest, request=pending["request"])
+        self.manager("carol").dispatch("rotate-approve", person=self.people["carol"], **old)
+        writer.dispatch("compromise", latest=latest, compromised=managed.pin(self.contacts["carol"]))
+        incident = writer.dispatch("health",latest=latest)
+        check("compromise-hold" in incident["critical"] and incident["quorum"]["eligible"]==2)
+        check(sum(k["compromised"] for k in incident["keys"])==1)
+        self.blocked(lambda: writer.dispatch("capture"))
+        self.blocked(lambda: writer.dispatch("request", latest=latest))
+        self.blocked(lambda: self.manager("next").dispatch("stage", **old))
+        args = dict(latest=latest, request=writer.dispatch("rotate", latest=latest)["request"])
+        self.blocked(lambda: self.manager("carol").dispatch("rotate-approve", person=self.people["carol"], **args))
+        fresh = self.manager("next")
+        self.manager("alice").dispatch("rotate-approve", person=self.people["alice"], **args)
+        self.blocked(lambda: fresh.dispatch("stage", **args))
+        self.manager("bob").dispatch("rotate-approve", person=self.people["bob"], **args)
+        self.blocked(lambda: writer.dispatch("stage", **args))
+        staged = fresh.dispatch("stage", **args)
+        self.blocked(lambda: self.manager("alice").dispatch("prove-approve", person=self.people["alice"],
+                                                            candidate=latest, **args))
+        staged_health = writer.dispatch("health",latest=latest)
+        check(staged_health["migration"]["phase"]=="staged" and staged_health["migration"]["verified_staged"]==2)
+        args["candidate"] = staged["checkpoint"]
+        self.blocked(lambda: fresh.dispatch("activate", **args))
+        for name in ("alice", "dana"):
+            self.manager(name).dispatch("prove-approve", person=self.people[name], **args)
+        check(self.manager("exercise", target).dispatch("prove", **args)["status"] == "exercised")
+        check(target("SELECT count(*) FROM organization") == "0")
+        receipt = fresh.register/staged["proof"]/"receipt.enc"
+        saved = receipt.read_bytes()
+        damaged = json.loads(saved)
+        cipher = damaged[0]["ciphertext"]
+        damaged[0]["ciphertext"] = ("A" if cipher[0] != "A" else "B") + cipher[1:]
+        receipt.write_bytes(recover.encode(damaged))
+        self.blocked(lambda: fresh.dispatch("activate", **args))
+        check(writer.dispatch("status")["checkpoint"] == latest)
+        receipt.write_bytes(saved)
+        activated = fresh.dispatch("activate", **args)
+        check(activated["checkpoint"] == staged["checkpoint"] != latest)
+        self.blocked(lambda: writer.dispatch("status"))
+        self.config["policy"] = self.config.pop("successor")
+        self.config.pop("rotation_seconds")
+        fresh = self.manager("next")
+        check(fresh.dispatch("status")["suite"] == "chacha20")
+        report = managed.Manager(self.config, self.binary).dispatch("health", latest=staged["checkpoint"])
+        check(report["migration"]["verified_packages"]==2 and report["epoch"]==1)
+        check(report["keys"][0]["observed_age_seconds"] < report["keys"][1]["observed_age_seconds"])
+        check("compromise-hold" not in report["critical"] and "encryption" not in json.dumps(report))
+        print("PASS  Owner and backup inventory, compromise visibility, custody and migration coverage")
+        check(fresh.dispatch("verify", latest=staged["checkpoint"])["status"] == "verified")
+        self.blocked(lambda: self.manager("writer").dispatch("capture"))
+        # This capture needs the exercise host's encrypted catalog handoff.
+        captured = fresh.dispatch("capture")
+        check(captured["status"] == "full")
+        print("PASS  Scheduled rotation, compromise freeze, replacement, suite migration and verified activation")
+        return captured["checkpoint"]
 
     @staticmethod
     def blocked(call):

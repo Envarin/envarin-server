@@ -10,6 +10,7 @@ from uuid import UUID
 
 import membership
 import recovery_drill
+import incident_drill
 
 HERE = Path(__file__).resolve().parent
 ROLES = ("owner", "partner", "member")
@@ -153,6 +154,10 @@ def test(client, issuer, api, passwords, restart, sql):
                             if int(total) == 0 or int(leaked) != 0:
                                 raise RuntimeError(f"Unexpected change evidence for {table}")
                         print("PASS  No fixture messages, names or values in change or event rows")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message.startswith("check-incidents "):
+                        incident_drill.exercise(binary, agent, Path(temp)/"project.feed", message.split()[1])
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
                     elif message == "check-storage":

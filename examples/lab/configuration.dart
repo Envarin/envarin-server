@@ -257,5 +257,61 @@ Future<String> configurationTest(
   );
   await member.session.select(identity, original);
   await member.run(read);
+  final rotating = (await perform(owner, 'set-new $project'))['set'];
+  await perform(
+    owner,
+    'entry $rotating 1 secret $env',
+    name: 'LAB_QUEUE_SECRET',
+    value: 'sampleBaseSecret',
+  );
+  await deny(member.run('rekey $rotating 2 chacha20'));
+  await owner.run('rekey $rotating 2 chacha20');
+  await owner.run('rekey $rotating 3');
+  await owner.run('rollback $rotating 4 2');
+  for (final version in [2, 3, 4, 5]) {
+    check(
+      row(
+            await owner.run('view $rotating $env $version --reveal'),
+            'LAB_QUEUE_SECRET',
+          )['value'] ==
+          'sampleBaseSecret',
+      'Revision migration',
+    );
+  }
+  await deny(member.run('crypto-health $project'));
+  await deny(partner.run('crypto-health $project'));
+  final health = await owner.run('crypto-health $project') as Json;
+  final migrated = (health['sets'] as List).singleWhere(
+    (s) => s['set'] == rotating,
+  );
+  check(
+    migrated['suite'] == 'chacha20' &&
+        migrated['revision'] == 5 &&
+        migrated['prior_chacha'] == 2 &&
+        migrated['environments'].single == env &&
+        health['coverage']['chacha20'] == 1,
+    'Scoped migration visibility',
+  );
+  final envHealth = (health['environments'] as List).singleWhere(
+    (row) => row['environment'] == env,
+  );
+  check(
+    envHealth['coverage']['chacha20'] == 1 &&
+        (envHealth['bindings'] as List).any((b) => b['role'] == 'recipient'),
+    'Environment inventory',
+  );
+  check(
+    !RegExp(
+      'LAB_QUEUE|sampleBase|EnvLabPrivateTitle|ciphertext|encapsulation|signature',
+    ).hasMatch(jsonEncode(health)),
+    'Sensitive inventory output',
+  );
+  final feed = File(
+    "${Directory(owner.local['directory']).parent.path}/project.feed",
+  );
+  await deny(member.run('crypto-feed $project $env ${feed.path}'));
+  await owner.run('crypto-feed $project $env ${feed.path}');
+  stdout.writeln("check-incidents ${health['owner']['pin']}");
+  check(stdin.readLineSync() == 'ok', 'Signed incident feed');
   return set;
 }
