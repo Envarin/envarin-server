@@ -227,6 +227,7 @@ Future<String> configurationTest(
   await deny(partner.run(read));
   await deploymentTest(owner, member, set, env, invite, code, config);
   await referenceTest(owner, member, project, env, test, invite, code);
+  await schemaTest(owner, member, project, env, test, invite, code, config);
   stdout.writeln('check-storage');
   check(stdin.readLineSync() == 'ok', 'Storage inspection');
   stdout.writeln('restart');

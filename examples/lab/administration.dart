@@ -9,6 +9,7 @@ import 'package:envarin_crypto/scenario.dart'
 part 'configuration.dart';
 part 'deployment.dart';
 part 'references.dart';
+part 'schemas.dart';
 part 'changes.dart';
 
 void check(bool valid, String step) {
@@ -198,7 +199,7 @@ Future<void> main() async {
     await owner.run('archive $project');
     await deny(direct.run('review $next'));
     stdout.writeln(
-      'PASS  Organization and project administration, targeted invitations, independent verification, approval, key rewrap, encrypted references, atomic updates, change policies, distinct approval votes, scoped grants, proposals, exports, deployment, encrypted reports, restart, revocation and archive',
+      'PASS  Organization and project administration, targeted invitations, independent verification, approval, key rewrap, encrypted references, typed schemas, signed readiness, atomic updates, change policies, distinct approval votes, scoped grants, proposals, exports, deployment, encrypted reports, restart, revocation and archive',
     );
   } finally {
     for (final user in users) {

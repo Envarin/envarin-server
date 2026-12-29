@@ -44,11 +44,15 @@ public class ReleaseResource {
         if (!doc.isObject() || doc.size() != 2) throw new BadRequestException();
         var workload = doc.path("workload");
         var pin = MemberProof.contactPin(workload);
-        var packet = ConfigPacket.verify(JSON.writeValueAsBytes(doc.path("packet")), "release", 10, key);
+        var packet = ConfigPacket.verify(JSON.writeValueAsBytes(doc.path("packet")), "release", 12, key);
         var c = packet.context();
         allow(c.get(0).equals(set.project().toString()) && c.get(1).equals(setId.toString())
                 && c.get(4).equals(device.get("fingerprint")) && c.get(5).equals(pin) && !c.get(4).equals(pin));
-        if (!c.get(2).equals(Integer.toString(set.revision()))) throw new ClientErrorException(409);
+        // The authorized holder validates locally. Require its signed decision
+        // for exactly the encrypted revision locked above, including the policy.
+        if (!c.get(2).equals(Integer.toString(set.revision())) || !set.digest().equals(c.get(10)))
+            throw new ClientErrorException(409);
+        if (!Set.of("validated", "unconfigured").contains(c.get(11))) throw new BadRequestException();
         UUID env = AdminDb.id(c.get(3)), target = AdminDb.id(c.get(6)), subject = AdminDb.id(c.get(8));
         UUID release = AdminDb.id(c.get(9));
         String client = c.get(7);
@@ -73,6 +77,7 @@ public class ReleaseResource {
         var set = sets.owned(setId, db.actor(selected));
         return reply(db.rows("""
                 SELECT id,environment_id,target_id,revision,client_id,expires_at::text AS expires,
+                    coalesce(packet->'context'->>11,'unavailable') AS readiness,
                     revision=? AND revoked_at IS NULL AND expires_at>clock_timestamp() AS current
                 FROM config_release WHERE set_id=? ORDER BY created_at DESC
                 """, set.revision(),setId));

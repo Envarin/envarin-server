@@ -51,6 +51,10 @@ Follow the [reference walkthrough](examples/lab/references.md) for aliases, whol
 
 Follow the [approval walkthrough](examples/lab/changes.md) for per-environment rules, encrypted commit messages, reviewer enrollment and rollback. A live dependency can trigger a stricter consumer requirement. [Flyway V6](migrations/V6__configuration_changes.sql) and the [change control service](core/src/main/java/io/envarin/server/ChangeControl.java) keep the entire signed batch pending until it satisfies each applicable review policy.
 
+## Typed configuration and deployment readiness
+
+Follow the [schema walkthrough](examples/lab/schemas.md) to import application requirements and tighten limits by project and environment. The owner device validates the resolved snapshot. The server verifies the signed decision against the encrypted revision before accepting a new release.
+
 ## Workload releases and verification
 
 Follow the [deployment walkthrough](examples/lab/deployment.md) for exports, environment injection and private reports. The [release API](core/src/main/java/io/envarin/server/ReleaseResource.java) uses a dedicated Keycloak service account and a separately pinned workload key. [Flyway V5](migrations/V5__configuration_releases.sql) stores encrypted releases, one-use challenges, encrypted reports and export metadata. The server sees scope IDs and times. The owner checks signatures and opens the results locally. The earlier delivery fixture below remains a separate interoperability test.

@@ -70,12 +70,12 @@ def test(client, issuer, api, passwords, restart, sql):
                     elif message == "check-storage":
                         for table in ("config_set", "config_revision", "config_grant", "config_proposal", "config_release", "config_export", "report_challenge", "workload_report", "administration_event"):
                             counts = sql(f"""SELECT count(*), count(*) FILTER (WHERE row_to_json(t)::text ~
-                                'EnvLabPrivateTitle|LAB_QUEUE_HOST|LAB_QUEUE_SECRET|sampleBaseHost|sampleBaseSecret|sampleOnlyProposed|REF_FIXTURE|sampleShared|demoPrefix')
+                                'EnvLabPrivateTitle|LAB_QUEUE_HOST|LAB_QUEUE_SECRET|sampleBaseHost|sampleBaseSecret|sampleOnlyProposed|REF_FIXTURE|sampleShared|demoPrefix|SCHEMA_FIXTURE|sampleSchema|fixture-contract')
                                 FROM {table} t""")
                             total, leaked = counts.split("|")
                             if int(total) == 0 or int(leaked) != 0:
                                 raise RuntimeError(f"Unexpected storage result for {table}")
-                        print("PASS  No fixture titles, entry names or values in configuration or event rows")
+                        print("PASS  No fixture contracts, titles, entry names or values in configuration or event rows")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
                     elif message == "restart":
