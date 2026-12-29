@@ -1,6 +1,7 @@
 part of 'administration.dart';
 
 Future<void> agentTest(
+  String project,
   User owner,
   User member,
   String env,
@@ -39,6 +40,7 @@ Future<void> agentTest(
     bool watch = false,
     Json? init,
     int minimum = 0,
+    List<String> witness = const [],
   }) async {
     final process = await Process.start(
       config['agent'],
@@ -63,6 +65,7 @@ Future<void> agentTest(
           init['anchor'],
           minimum.toString(),
           '0',
+          ...witness,
         ],
       ],
       environment: {
@@ -297,6 +300,15 @@ Future<void> agentTest(
   await owner.run('agent-remove $set 9 $binding');
   await run(1);
   await submit(1);
+  final audit = await startWitness(
+    owner,
+    member,
+    project,
+    config,
+    service,
+    set,
+    binding,
+  );
   await owner.run('policy $env approval 1 $set');
   final validation = await edit('agent-add $set 10 $env $identity');
   binding = validation['binding'];
@@ -312,16 +324,22 @@ Future<void> agentTest(
     init: await owner.run('agents $set'),
     mode: 'validate',
     minimum: 1,
+    witness: ['--witness', audit.path, audit.pin, '300'],
   );
+  await run(1, mode: 'validate'); // The witness still sees revision 10.
+  await audit.observe(0);
   await run(0, mode: 'validate');
   await submit(1);
   check((await owner.run(reports))['ready'], 'Validation without CI authority');
   await owner.run('policy $env immediate $set');
   await edit('override $set 11 $entry $env');
+  await audit.observe(0);
   await run(1, mode: 'validate');
   check(
     !(await owner.run(reports))['ready'],
     'Local minimum blocks a signed downgrade',
   );
   await owner.run('agent-remove $set 12 $binding');
+  await owner.run('witness-revoke $project ${audit.reader}');
+  await audit.observe(1);
 }

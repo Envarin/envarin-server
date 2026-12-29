@@ -55,6 +55,10 @@ Follow the [approval walkthrough](examples/lab/changes.md) for per-environment r
 
 Follow the [schema walkthrough](examples/lab/schemas.md) to import application requirements and tighten limits by project and environment. The owner device validates the resolved snapshot. The server verifies the signed decision against the encrypted revision before accepting a new release.
 
+## Independent audit witnessing
+
+Follow the [witness walkthrough](examples/lab/audit.md) to grant a separate observer access to a project stream, retain signed history and verify continuity offline.
+
 ## Customer-operated Agent
 
 Follow the [Agent walkthrough](examples/lab/agent.md) to check approval signatures and local checkpoints, validate published configurations, preview incoming contracts and refresh one CI authorization with a scoped Keycloak service account.
@@ -106,6 +110,6 @@ See [application.properties](core/src/main/resources/application.properties) for
 
 The example uses [Keycloak realm import with environment placeholders](https://www.keycloak.org/server/importExport) and [Flyway](https://quarkus.io/guides/flyway). The baseline regression fixtures provision slots and grants directly through SQL. The [administration workflow](examples/lab/administration.md) uses authenticated API operations. The runtime role can read policy, insert and read deliveries and append events. A constrained marker column permits PostgreSQL row locking without permission to change grant fields. The application does not need Keycloak administrator credentials.
 
-The server sees public keys, signatures, test scope labels, relationship and service identifiers, timing, sizes and ciphertext. Operational events contain the selected route, actor, action and outcome. They cover processed grant decisions. Authentication failures and requests rejected before the resource method are outside that table. There is no external audit witness. A database administrator can still alter history.
+The server sees public keys, signatures, test scope labels, relationship and service identifiers, timing, sizes and ciphertext. Operational events contain the selected route, actor, action and outcome. They cover processed grant decisions. Authentication failures and requests rejected before the resource method are outside that table. The project audit witness covers project administration events. Standalone delivery-slot events remain outside this stream.
 
-This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Delegated approval, hardware attestation, production TLS, operator-resistant audit evidence and independent security review remain open.
+This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Delegated approval, hardware attestation, production TLS, authorized audit retention and independent security review remain open.

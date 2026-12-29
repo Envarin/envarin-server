@@ -1,0 +1,39 @@
+# Independent audit witness
+
+Use matching client and server checkouts and synthetic data only. With the [lab prerequisites](administration.md) installed, run the disposable integration scenario from the server checkout.
+
+```sh
+./mvnw verify
+python3 examples/lab/run.py --client ../envarin
+```
+
+The [witness scenario](witness.dart) runs with a separate Keycloak service account and vault. It tests project isolation, separation from CI and Agent permissions, checkpoint continuity, offline verification, reader revocation and rejection of altered, incomplete and older archives. The [test controller](administration.py) temporarily changes an original administration event and an approval threshold in the disposable database. Each change must prevent the next checkpoint. The [validation Agent test](agent.dart) also requires independent evidence for a new set revision.
+
+## Interactive setup
+
+Start the [administration workspace](administration.md) and create a project. The terminal prints the temporary path to the lab-witness service secret. In the connected project owner CLI, run these commands with the project UUID.
+
+```text
+witness-add PROJECT lab-witness 00000000-0000-4000-8000-000000000008
+audit-head PROJECT
+```
+
+Keep the reader ID. Transfer the height and root through an independent channel. In the client checkout follow `protocol/audit-v1.md` to build the binaries and create a separate witness vault with device label `observer`. Record the public key pin independently. Use the exact workspace issuer and API origin.
+
+```sh
+./scripts/agent.sh witness-init .poc/witness observer ISSUER API lab-witness PROJECT HEIGHT ROOT
+./scripts/agent.sh witness-once .poc/witness observer ISSUER API lab-witness PROJECT
+./scripts/agent.sh audit-verify PROJECT .poc/witness/audit-observer-PROJECT.jsonl PIN 300
+```
+
+The init command prompts for the device password. Observation requires that password and the lab-witness secret. Offline verification requires neither. Preserve a verified copy outside the witness host. Make a change, repeat the observation and append the previous archive and its pin to the verification command to check continuity. Use `witness-watch` in place of `witness-once` for repeated scans. Use `witness-revoke PROJECT READER` in the owner CLI to stop API access.
+
+## What is committed
+
+[Migration V10](../../migrations/V10__project_audit.sql) backfills existing project events in source sequence order and installs a transactional insert trigger. The trigger serializes positions per project, links to the original event, and advances the project head. Unknown event types abort the transaction until explicitly scoped. The migration can only anchor evidence present at upgrade time.
+
+The read view rebuilds the frame from the source event and hashes selected immutable supporting fields. These include encrypted revision packets, approval settings, submitted changes, signed votes, published releases, CI packets, shared grants, export metadata and witness assignments. A later revocation is a separate event. The stream excludes organization-only activity and the older standalone delivery-slot log. Keep the PostgreSQL JSONB representation stable across migrations and test continuity before upgrading. No expiration or automated history deletion is implemented.
+
+[AuditResource](../../core/src/main/java/io/envarin/server/AuditResource.java) limits reader management to the project owner. The service client needs the API audience, `envarin.audit` scope and a current project assignment matching issuer, client and subject. POST to `/v1/audit/{project}/pulse/{nonce}` appends a random challenge and returns the fixed endpoint for a scan. GET from `/v1/audit/{project}/events/{after}/{through}` returns up to 128 events per page. The reader can see pseudonymous activity metadata. It receives no raw identity, configuration, vote or message payloads.
+
+Grant the runtime role SELECT on audit_cursor and audit_feed and SELECT, INSERT and UPDATE(revoked_at) on audit_reader as in the [lab bootstrap](run.py). The role has no write grant on the chain or cursor. Separate migration and runtime credentials. The witness verifies the full prefix and signs a new local copy. Running a witness on the same host as the service, as in this functional test, does not create an independent administrative trust boundary.

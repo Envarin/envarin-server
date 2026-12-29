@@ -219,6 +219,7 @@ Future<void> pipelineTest(
     await owner.run("ci-revoke $set ${current['grant']}");
     await submit(1);
     await agentTest(
+      project,
       owner,
       member,
       env,

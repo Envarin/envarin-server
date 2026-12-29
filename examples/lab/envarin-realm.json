@@ -115,6 +115,23 @@
         "envarin.agent"
       ],
       "optionalClientScopes": []
+    },
+    {
+      "clientId": "lab-witness",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "publicClient": false,
+      "fullScopeAllowed": false,
+      "secret": "${LAB_WITNESS_SECRET}",
+      "defaultClientScopes": [
+        "basic",
+        "envarin.audit"
+      ],
+      "optionalClientScopes": []
     }
   ],
   "clientScopes": [
@@ -237,6 +254,25 @@
           }
         }
       ]
+    },
+    {
+      "name": "envarin.audit",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "envarin-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "envarin-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -311,6 +347,12 @@
       "username": "service-account-lab-agent",
       "enabled": true,
       "serviceAccountClientId": "lab-agent"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "username": "service-account-lab-witness",
+      "enabled": true,
+      "serviceAccountClientId": "lab-witness"
     }
   ]
 }

@@ -35,6 +35,11 @@ def workspace(client, issuer, api, passwords):
             os.fchmod(stream.fileno(), 0o600)
             stream.write(passwords["LAB_AGENT_SECRET"] + "\n")
         print("Temporary lab-agent client secret file:", path)
+        path = Path(temporary) / "lab-witness.secret"
+        with path.open("x") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(passwords["LAB_WITNESS_SECRET"] + "\n")
+        print("Temporary lab-witness client secret file:", path)
         input("Press Return here to destroy the disposable lab. ")
 
 
@@ -45,7 +50,7 @@ def test(client, issuer, api, passwords, restart, sql):
         sp.run(["dart", "pub", "get", "--enforce-lockfile"], cwd=client / "apps/agent", check=True)
         sp.run(["dart", "compile", "exe", "apps/agent/bin/envarin_agent.dart", "-o", agent], cwd=client, check=True)
         identities = {}
-        for role in (*ROLES, "personal", "workload", "pipeline", "agent"):
+        for role in (*ROLES, "personal", "workload", "pipeline", "agent", "witness"):
             root, unlock = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
             directory = str(Path(temp) / role)
             membership.vault(binary, directory, root, unlock)
@@ -63,7 +68,7 @@ def test(client, issuer, api, passwords, restart, sql):
                       env={**os.environ, "ENVARIN_POC_DEVICE": str(binary)}) as peer:
             try:
                 peer.stdin.write(json.dumps(dict(issuer=issuer, api=api, identities=identities,
-                    agent=str(agent), agent_secret=passwords["LAB_AGENT_SECRET"],
+                    agent=str(agent), witness_secret=passwords["LAB_WITNESS_SECRET"], agent_secret=passwords["LAB_AGENT_SECRET"],
                     schema=passwords["LAB_SCHEMA_SECRET"], deployer=passwords["LAB_DEPLOYER_SECRET"], publisher=passwords["LAB_PUBLISHER_SECRET"],
                     cli=str(client / "apps/cli/bin/envarin.dart"))) + "\n")
                 peer.stdin.flush()
@@ -71,7 +76,24 @@ def test(client, issuer, api, passwords, restart, sql):
                     if not select.select([peer.stdout], [], [], 100)[0]:
                         raise RuntimeError("Administration scenario timed out")
                     message = peer.stdout.readline().strip()
-                    if message == "check-pipeline":
+                    if message in ("alter-audit", "restore-audit"):
+                        # Simulate operator edits only inside the disposable integration database.
+                        old, new = "create-project", "altered-project"
+                        if message == "restore-audit":
+                            old, new = new, old
+                        changed = sql(f"UPDATE administration_event SET action='{new}' WHERE action='{old}' RETURNING sequence")
+                        if not changed:
+                            raise RuntimeError("No project audit fixture")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message in ("alter-threshold", "restore-threshold"):
+                        if message == "alter-threshold":
+                            policy_id = int(sql("SELECT min(version) FROM change_policy WHERE approvals=1 AND internal_min=0"))
+                        count = 2 if message == "alter-threshold" else 1
+                        sql(f"UPDATE change_policy SET approvals={count} WHERE version={policy_id}")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message == "check-pipeline":
                         for table in ("agent_job", "schema_pipeline", "schema_submission", "config_revision", "config_change", "administration_event"):
                             counts = sql(f"""SELECT count(*), count(*) FILTER (WHERE row_to_json(t)::text ~
                                  'PIPELINE_FIXTURE|samplePipeline|fixture-pipeline') FROM {table} t""")

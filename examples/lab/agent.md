@@ -46,6 +46,10 @@ Start polling with the same arguments. Enter the Agent device password and lab-a
 3. Publish an invalid input under a non-strict policy. The next poll should report `blocked`, and the matching build should exit 4. Correct the input, wait for the next poll and retry.
 4. Publish `agent-remove SET REV BINDING` at the current revision. The Agent loses access and the old CI grant stops working. Stop the polling process with Ctrl+C.
 
+## Independent evidence
+
+Follow the [witness walkthrough](audit.md) to establish a separate customer-controlled copy of the project history. To require that evidence for a new Agent, append `--witness ARCHIVE PIN MAX_AGE_SECONDS` to the Agent initialization command. Keep the signed archive accessible read-only, with no witness credentials on the validation host.
+
 ## Service boundary
 
 [Migration V8](../../migrations/V8__customer_agents.sql) adds encrypted jobs, delegated CI authority and encrypted build previews. The runtime role needs SELECT and INSERT on agent_job, UPDATE on its result and checked_at columns, and UPDATE on schema_submission.preview in addition to the existing grants. The [lab bootstrap](run.py) applies those rights.
