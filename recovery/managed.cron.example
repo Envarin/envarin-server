@@ -1,0 +1,9 @@
+# Install each job only on its own host. Adapt absolute paths and libpq services.
+# The files under /run/credentials contain a single password line, readable only
+# by that role. Never install administrator credentials on either scheduler.
+# Writer host, read-only source
+*/5 * * * * PGSERVICE=envarin_source /usr/bin/python3 /opt/envarin-server/recovery/managed.py capture --config /etc/envarin/backup.json --device /opt/envarin-device --vault /var/lib/envarin/writer --label laptop < /run/credentials/backup-writer
+# Exercise host, empty isolated target
+2-59/5 * * * * PGSERVICE=envarin_exercise /usr/bin/python3 /opt/envarin-server/recovery/managed.py exercise --config /etc/envarin/backup.json --device /opt/envarin-device --vault /var/lib/envarin/exercise --label laptop < /run/credentials/exercise
+# Independent monitor. Alert on a failed job, unexpected checkpoint or overdue interval.
+4-59/5 * * * * /usr/bin/python3 /opt/envarin-server/recovery/managed.py status --config /etc/envarin/backup.json --device /opt/envarin-device

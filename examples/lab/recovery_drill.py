@@ -12,6 +12,7 @@ import membership
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "recovery"))
 import recover
+import managed_drill
 
 
 def denied(call):
@@ -44,6 +45,7 @@ class Drill:
         self.private = ["--vault", str(vault), "--label", "laptop", "--witness", project, witness_pin, str(archive)]
         result = self.call("base", ["--output", str(self.base)])
         self.first = result["checkpoint"]
+        self.managed = managed_drill.ManagedDrill(binary, self.home, sql, project, witness_pin, archive)
         if result["expired"] or b'"administration_event"' in self.base.read_bytes():
             raise RuntimeError("Invalid base")
         self.call("verify", ["--chain", str(self.base), "--latest", self.first])
@@ -113,4 +115,10 @@ class Drill:
         if int(local("""SELECT height FROM audit_cursor c JOIN audit_stream s
               ON s.project_id=c.project_id AND s.ordinal=c.height WHERE fields[6]='witness-pulse'""")) != before + 1:
             raise RuntimeError("Restored audit trigger missing")
+        second = "managed_" + uuid4().hex
+        self.sql("CREATE DATABASE " + second)
+        def managed_target(query):
+            return self.sql("\\connect " + second + "\n" + query)
+        managed_target("\n".join(p.read_text() for p in migrations))
+        self.managed.complete(managed_target)
         print("PASS  Encrypted incremental restore, rollback checkpoint, expiry, revocations, atomic failure, occupied target and audit continuity")

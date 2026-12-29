@@ -2,6 +2,8 @@
 
 This offline proof of concept uses PostgreSQL 17, the Envarin schema at migration V11, Python 3, `psql` and a matching native `envarin-device`. Use synthetic data. Run from the server checkout. The normal Quarkus service and Keycloak are unnecessary for restoration.
 
+This guide documents the single-device format. See [managed backups](managed.md) for threshold recovery, scheduling and expiration.
+
 ## Run the drill
 
 ```sh
@@ -75,4 +77,4 @@ One transaction locks the destination, checks emptiness, suspends only the audit
 - This version handles a single installation with V11 application tables. Keycloak, database roles, grants, application binaries, customer vaults, witness files, external receipts and deployment infrastructure require separate recovery plans.
 - The trusted register establishes freshness. Replacing it and all independent archives with older copies can conceal rollback. An unsigned change outside the witnessed stream depends on capture by the customer-operated recovery process.
 - The tool holds the reconstructed state in memory. The native device accepts up to 32 MiB of plaintext package input and 45 MiB of sealed input. The project witness has its own 64 MiB limit. Large installations need a streaming design.
-- Old encrypted packages can still contain previously retained evidence. Restore removes expired rows from the effective state. Storage lifecycle, legal holds on copies, media destruction, key rotation and multi-custodian recovery remain separate work.
+- Old encrypted packages can still contain previously retained evidence. Restore removes expired rows from the effective state. The managed format adds backup holds, approved expiration and multi-administrator recovery. Storage replicas, media destruction and key rotation remain separate work.

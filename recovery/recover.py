@@ -242,7 +242,7 @@ def attest(device, witnesses, state, old, max_age, backup_pin):
     return streams, receipts
 
 
-def restore(execute, state, streams):
+def restore(execute, state, streams, *, exercise=False):
     # No live endpoint, no truncate and no SQL from a backup. Reconcile all
     # changes in memory first so expired rows never reach the destination.
     tables = TABLES + TRANSIENT
@@ -271,7 +271,8 @@ def restore(execute, state, streams):
             ORDER BY to_jsonb(t)::text COLLATE "C"),'[]') FROM {table} t) IS DISTINCT FROM {expected}
             THEN RAISE EXCEPTION 'Row mismatch'; END IF; END $$;""")
     query.append(f"""DO $$ BEGIN IF ({STREAMS}) IS DISTINCT FROM {literal(encode(streams))}
-        THEN RAISE EXCEPTION 'Evidence mismatch'; END IF; END $$; COMMIT;""")
+        THEN RAISE EXCEPTION 'Evidence mismatch'; END IF; END $$;""")
+    query.append('ROLLBACK;' if exercise else 'COMMIT;')
     execute("\n".join(query))
 
 
