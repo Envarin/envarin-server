@@ -80,6 +80,7 @@ Future<void> agentRotationTest(
   await owner.run('publish-change $set $change');
   final anchor = await owner.run('agents $set');
   final incident = newIdentifier();
+  final build = 'b' * 40;
   Future<Json> run(String op, int expected) async {
     final peer = await Process.start(
       config['agent'],
@@ -103,6 +104,7 @@ Future<void> agentRotationTest(
         ] else
           policy.path,
         if (op == 'emergency') incident,
+        if (op == 'attest') ...[build, '123-1'],
       ],
       environment: {
         'ENVARIN_POC_DEVICE': Platform.environment['ENVARIN_POC_DEVICE']!,
@@ -152,16 +154,53 @@ Future<void> agentRotationTest(
     automatic['version'] != previous['version'],
     'Provider committed automatic rotation',
   );
-  final delay =
-      (interrupted['next_run'] as int) * 1000 -
-      DateTime.now().millisecondsSinceEpoch;
-  if (delay > 0)
-    await Future<void>.delayed(Duration(milliseconds: delay + 100));
   check(
-    (await run('once', 0))['status'] == 'verified' &&
-        (await inspect())['version'] == automatic['version'],
-    'Retry verifies the same candidate',
+    (await run('reconcile', 2))['status'] == 'awaiting-confirmation',
+    'Reconcile lost retirement',
   );
+  check(
+    (await run('recover', 0))['status'] == 'verified' &&
+        (await inspect())['version'] == automatic['version'],
+    'Recovery verifies the same candidate',
+  );
+  check(
+    (await run('reconcile', 0))['status'] == 'consistent',
+    'Read-only deployment gate',
+  );
+  await run('recover', 1);
+  final attestation = await run('attest', 0);
+  final report = File('${dir.path}/gate.json');
+  final output = File('${dir.path}/output');
+  Future<void> verify(String attempt, bool valid) async {
+    final checkGate = await Process.run(
+      config['python'],
+      ['-I', config['gate']],
+      environment: {
+        'GATE_BIN': File(Platform.environment['ENVARIN_POC_DEVICE']!)
+            .parent
+            .path,
+        'GATE_MODE': 'rotation',
+        'GATE_JOB': id,
+        'GATE_PIN': pin,
+        'GATE_REV': anchor['revision'].toString(),
+        'GATE_REPORT': report.path,
+        'GITHUB_SHA': build,
+        'GITHUB_RUN_ID': '123',
+        'GITHUB_RUN_ATTEMPT': attempt,
+        'GITHUB_OUTPUT': output.path,
+      },
+      includeParentEnvironment: false,
+    );
+    check((checkGate.exitCode == 0) == valid, 'GitHub gate attempt $attempt');
+  }
+
+  await report.writeAsString(jsonEncode(attestation));
+  await verify('1', true);
+  await verify('2', false);
+  attestation['body'][4] = '123-2';
+  await report.writeAsString(jsonEncode(attestation));
+  await verify('2', false);
+  check((await output.readAsLines()).length == 2, 'One valid gate output');
   final floor = File('${dir.path}/rotation-$id.head');
   final saved = await floor.readAsString();
   await floor.writeAsString('{}');

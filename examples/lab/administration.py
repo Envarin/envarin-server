@@ -75,6 +75,7 @@ def test(client, issuer, api, passwords, restart, sql):
                     python=sys.executable, authority=str(client / "integrations/rotation"),
                     rotation_adapter=str(HERE / "rotation_adapter.py"),
                     managed_adapter=str(HERE / "managed_adapter.py"),
+                    gate=str(client / "integrations/github-actions/gate.py"),
                     agent=str(agent), witness_secret=passwords["LAB_WITNESS_SECRET"], agent_secret=passwords["LAB_AGENT_SECRET"],
                     schema=passwords["LAB_SCHEMA_SECRET"], deployer=passwords["LAB_DEPLOYER_SECRET"], publisher=passwords["LAB_PUBLISHER_SECRET"],
                     cli=str(client / "apps/cli/bin/envarin.dart"))) + "\n")

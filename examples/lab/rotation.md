@@ -33,3 +33,9 @@ The [Agent scenario](agent_rotation.dart) delegates one provider-backed entry th
 The matching client guide is `protocol/agent-rotation.md`. This mode authorizes the Agent to coordinate provider-managed versions. It cannot alter owner revisions, post a validator result or issue CI grants. Enrollment issues a signed encrypted mandate with no environment projection.
 
 GET and POST on `/v1/agents/sets/{set}/{id}/rotation` use the live Agent service identity and the assignment UUID as the V13 journal slot. The Agent signs each packet under the separate `agent-rotation` purpose. The final context field identifies the exact current job receipt. The server checks signer, scope, transition and predecessor before appending to the witnessed stream. No new database permissions are needed. The server sees phase, opaque cycle and routing metadata. The provider and rollout adapters are trusted customer components. Server acceptance of a checkpoint does not independently establish workload health.
+
+## Recovery and CI verification
+
+The Agent lab also reconciles an interrupted retirement, checks the committed provider state before resuming the same cycle and rejects recovery of an idle assignment. It runs the GitHub Action verifier against a fresh signed Agent report with synthetic workflow coordinates. Changing the run attempt or editing the signed body fails the check. The lab never dispatches a workflow on GitHub.
+
+Use `integrations/rotation/README.md` and `integrations/github-actions/README.md` in the matching client checkout for provider tests and workflow examples. The PostgreSQL adapter schema belongs in a dedicated customer-controlled database. It is separate from the Envarin server migrations.
