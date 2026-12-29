@@ -26,8 +26,18 @@ def prepare(lease, client, home, issuer, api):
         helper.chmod(0o700)
         return str(helper)
     helper=adapter("sim-quote",cmd)
-    verifier=adapter("sim-verifier",[*cmd[:-1],"verifier.py","verify","--roots","/tmp/ca",
-                     "--record","/tmp/record","--log","/tmp/events","--signer","/tmp/signer"])
+    verifier=adapter("sim-verifier",[*cmd[:-1],"attestation_service.py","relay","/tmp/relay.json"])
+    def install():
+        sp.run([*cmd[:-1],"test_service.py","install"],
+               input=(home/"trust.json.signed").read_bytes(),check=True,timeout=20)
+        sp.run([cmd[0],"exec","-d",container,"python","-B","attestation_service.py",
+                "serve","/tmp/server.json"],check=True,timeout=10)
+    lease.install_ci=install
+    def advance():
+        lease.drift()
+        sp.run([*cmd[:-1],"-c","import test_service; test_service.advance()"],
+               stdin=sp.DEVNULL,check=True,timeout=10)
+    lease.advance_ci=advance
     lease.bind_ci=lambda pin: sp.check_output(
         [*cmd[:-1],"-c","import sys,test_verifier; print(test_verifier.setup(sys.stdin.read())[1])"],
         input=pin,text=True,timeout=20).strip()
@@ -36,6 +46,7 @@ def prepare(lease, client, home, issuer, api):
     future.mkdir()
     path, directory=profile(future,issuer,api,"lab-leased")
     digest=lambda value: hashlib.sha256(value).digest()
+    first=digest(bytes(32)+bytes.fromhex("55"*32))
     lease.settings["trust"]=dict(helper=helper,verifier=verifier,keys=keys, old=digest(bytes(32)).hex(),
-        new=digest(digest(bytes(32)+bytes.fromhex("55"*32))).hex(),
+        new=digest(first).hex(),updated=digest(digest(first+bytes.fromhex("55"*32))).hex(),
         profile=str(path),directory=str(directory),file=str(home/"trust.json"))

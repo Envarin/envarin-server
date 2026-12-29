@@ -192,6 +192,13 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                     elif message.startswith("bind-ci ") and lease and lease.attested_device:
                         peer.stdin.write(lease.bind_ci(message.split()[1])+"\n")
                         peer.stdin.flush()
+                    elif message in ("install-ci","advance-ci") and lease and lease.attested_device:
+                        if message == "install-ci":
+                            lease.install_ci()
+                        else:
+                            lease.advance_ci()
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
                     elif message == "change-pcr" and lease and lease.attested_device:
                         lease.drift()
                         peer.stdin.write("ok\n")
@@ -249,6 +256,9 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                                 raise RuntimeError("The silent device remained trusted")
                             if sql("SELECT count(*) FROM trust_seen t JOIN trust_current c ON c.id=t.policy WHERE c.kind<>'workload'") != "3":
                                 raise RuntimeError("Missing monitored services")
+                            if sql("SELECT count(*) FROM workload_trust WHERE evidence->>'reason' IN ('stage','promote')")!="2":
+                                raise RuntimeError("Missing witnessed OS update")
+                            print("PASS  mTLS, signed CI baseline, measured OS promotion and retired baseline rejection")
                             print("PASS  Scheduled suspension and fresh proofs for CI, Agent and witness")
                         for table in ("agent_job", "schema_pipeline", "schema_submission", "config_revision", "config_change", "administration_event"):
                             counts = sql(f"""SELECT count(*), count(*) FILTER (WHERE row_to_json(t)::text ~

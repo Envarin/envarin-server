@@ -175,6 +175,12 @@ Future<void> pipelineTest(
     }
     final blocked = await submit(4);
     check(blocked['status'] == 'blocked', 'Missing required deployment input');
+    if (attestation.isNotEmpty) {
+      final trust = config['lease']['trust'];
+      stdout.writeln('advance-ci');
+      check(stdin.readLineSync() == 'ok', 'Boot into approved image');
+      trust['new'] = trust['updated'];
+    }
     await edit('entry $set 2 secret $env');
     await owner.run(authorize(3));
     await submit(1, revision: 2);
@@ -183,6 +189,26 @@ Future<void> pipelineTest(
       ready['status'] == 'ready' && ready['revision'] == '3',
       'Current approved schema',
     );
+    if (attestation.isNotEmpty) {
+      final trust = config['lease']['trust'];
+      final policy = (await owner.run('trust-list $set $env') as List)
+          .singleWhere((row) => row['kind'] == 'ci');
+      check(
+        policy['reason'] == 'promote' && policy['digest'] == trust['updated'],
+        'Update committed',
+      );
+      final file = File(trust['file']);
+      final prior = jsonDecode(await file.readAsString());
+      prior['update']['digest'] = prior['digest'];
+      prior['digest'] = trust['updated'];
+      await file.writeAsString(jsonEncode(prior));
+      await deny(
+        owner.run(
+          "trust-device $set $env ${policy['target_id']} ${policy['id']} ${file.path} ${file.path}.rollback",
+        ),
+        409,
+      );
+    }
     final rule = contract['variables']['PIPELINE_FIXTURE_TOKEN'];
     rule['secret'] = false;
     final weak = await submit(3);
@@ -300,9 +326,25 @@ Future<Map<String, String>> monitor(
       if (verifier != null) 'verifier': verifier,
     }),
   );
-  await owner.run(
-    'trust-device $set $env ${newIdentifier()} initial ${file.path}',
+  final target = newIdentifier();
+  final initial = await owner.run(
+    'trust-device $set $env $target initial ${file.path}',
   );
+  if (purpose == 'ci') {
+    final staged = jsonDecode(await file.readAsString());
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    staged['update'] = {
+      'digest': t['updated'],
+      'start': now - 5,
+      'retire': now + 900,
+    };
+    await file.writeAsString(jsonEncode(staged));
+    await owner.run(
+      "trust-device $set $env $target ${initial['id']} ${file.path} ${file.path}.signed",
+    );
+    stdout.writeln('install-ci');
+    check(stdin.readLineSync() == 'ok', 'Install signed baseline');
+  }
   return {
     'ENVARIN_QUOTE_HELPER': t['helper'],
     if (verifier != null) 'ENVARIN_VERIFIER_HELPER': t['verifier'],

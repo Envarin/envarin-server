@@ -3,6 +3,8 @@ package io.envarin.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import java.time.Instant;
 import jakarta.enterprise.context.RequestScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -52,7 +54,9 @@ class WorkloadTrust {
     Object list(UUID env) throws Exception {
         return db.rows("""
             SELECT id,target_id,state,kind,evidence->'fields'->>7 AS pin,deadline::text AS deadline,
-                evidence->'fields'->>5 AS client,ordinal, evidence->>'reason' AS reason
+                evidence->'fields'->>5 AS client,ordinal, evidence->>'reason' AS reason,
+                evidence->'fields'->>10 AS digest, evidence->'fields'->>15 AS candidate,
+                evidence->'fields'->>16 AS starts, evidence->'fields'->>17 AS retires
             FROM trust_current WHERE environment_id=? ORDER BY target_id
             """,env);
     }
@@ -60,7 +64,7 @@ class WorkloadTrust {
     Object enroll(AdminDb.Actor actor, UUID project, UUID env, byte[] raw) throws Exception {
         var doc = ConfigPacket.parse(raw, 16384);
         var f = doc.path("fields");
-        allow(doc.isObject() && doc.size()==2 && f.isArray() && (f.size()==12 || f.size()==15));
+        allow(doc.isObject() && doc.size()==2 && f.isArray() && (f.size()==12 || f.size()==15 || f.size()==18));
         List<String> fields = new ArrayList<>();
         for (var item:f) {
             allow(item.isTextual() && item.textValue().length()<=1024);
@@ -73,10 +77,18 @@ class WorkloadTrust {
         if (!fields.get(4).equals("initial")) AdminDb.id(fields.get(4));
         String kind = f.path(12).asText("workload");
         allow(Set.of("workload","agent","ci","witness").contains(kind));
-        if (f.size()==15) {
+        if (f.size()>=15) {
             allow(fields.get(13).matches("0|[1-9][0-9]{1,5}"));
             int silence = Integer.parseInt(fields.get(13));
             allow(silence==0 || (silence>=30 && silence<=604800));
+        }
+        if (f.size()==18) {
+            allow(IndependentProof.required(f) && !"initial".equals(fields.get(4))
+                && fields.get(15).matches("[0-9a-f]{64}") && !fields.get(15).equals(fields.get(10))
+                && fields.get(16).matches("[1-9][0-9]{9}") && fields.get(17).matches("[1-9][0-9]{9}"));
+            long start = Long.parseLong(fields.get(16)), end = Long.parseLong(fields.get(17));
+            long now = Instant.now().getEpochSecond();
+            allow(start < end && end > now && end-start<=7*86400 && start<=now+30*86400);
         }
         if ("witness".equals(kind)) db.one("SELECT id FROM project WHERE id=? FOR UPDATE",project);
         if (!db.rows("""
@@ -99,6 +111,7 @@ class WorkloadTrust {
         } catch (IllegalArgumentException | GeneralSecurityException e) {
             throw new ForbiddenException();
         }
+        if (f.size()==18) ((ObjectNode)doc).put("reason","stage");
         append(((ObjectNode)doc).put("actor",(String)member.get("fingerprint")),"active");
         return Map.of("id",fields.get(3));
     }
@@ -189,16 +202,21 @@ class WorkloadTrust {
             SELECT nonce FROM quote_challenge WHERE nonce=? AND policy=? AND release_id=? AND session_hash=?
             AND expires_at>clock_timestamp() AND ticket_hash IS NULL FOR UPDATE
             """,nonce,policy,id,session(release));
-        boolean matches, verified;
+        boolean matches, verified, promote;
         try {
             byte[] quote = TpmQuote.binary(doc.path("quote").asText(""));
             var device = release.get("workload")==null ? doc.path("contact") : JSON.readTree((String)release.get("workload"));
             allow(f.get(7).asText().equals(MemberProof.contactPin(device)));
             MemberProof.verify(device.get("signing"),doc.path("proof"),JSON.writeValueAsBytes(
                     List.of(VERSION,"workload-quote",nonce,release.get("receipt"),MemberProof.digest(quote))));
-            matches = TpmQuote.matches(TpmQuote.key(f.get(8).asText()),nonce,f.get(9).asText(),
-                    f.get(10).asText(),quote,TpmQuote.binary(doc.path("signature").asText("")));
-            verified = !matches || IndependentProof.verify(f,doc,(String)release.get("receipt"),MemberProof.digest(quote));
+            String measured = TpmQuote.measurement(TpmQuote.key(f.get(8).asText()),nonce,f.get(9).asText(),
+                    quote,TpmQuote.binary(doc.path("signature").asText("")));
+            promote = f.size()==18 && measured.equals(f.get(15).asText())
+                    && Instant.now().getEpochSecond()>=f.get(16).asLong();
+            matches = promote || measured.equals(f.get(10).asText());
+            ArrayNode effective = f.deepCopy();
+            effective.set(10,JSON.getNodeFactory().textNode(measured));
+            verified = !matches || IndependentProof.verify(effective,doc,(String)release.get("receipt"),MemberProof.digest(quote));
         } catch (GeneralSecurityException | RuntimeException e) {
             db.update("DELETE FROM quote_challenge WHERE nonce=?",nonce);
             return Response.status(403).build();
@@ -219,6 +237,21 @@ class WorkloadTrust {
             append(event,"suspended");
             // Return normally so the denial and suspension commit together.
             return Response.status(403).build();
+        }
+        if (promote) {
+            // Commit the verified boot and retarget just this live challenge.
+            // Every outstanding ticket for the earlier policy stays invalid.
+            UUID next = UUID.randomUUID();
+            var event = JSON.createObjectNode().put("actor",f.get(7).asText())
+                    .put("reason","promote").put("release",id.toString());
+            var fields = event.putArray("fields");
+            for (int i=0;i<15;i++) fields.add(f.get(i));
+            fields.set(3,JSON.getNodeFactory().textNode(next.toString()));
+            fields.set(4,f.get(3));
+            fields.set(10,f.get(15));
+            event.set("evidence",doc);
+            append(event,"active");
+            policy=next;
         }
         if (f.path(13).asInt()>0) {
             db.update("""

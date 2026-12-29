@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline PostgreSQL backup and recovery for Envarin schema V15. Connection settings come from libpq."""
+"""Offline PostgreSQL backup and recovery for Envarin schema V16. Connection settings come from libpq."""
 import argparse
 import getpass
 import hashlib
@@ -20,7 +20,7 @@ change_policy change_reviewer config_change change_vote agent_job schema_pipelin
 schema_submission administration_event audit_reader audit_cursor audit_control audit_index access_review secret_rotation workload_trust""".split()
 TRANSIENT = ["selected_identity", "selection_challenge", "quote_challenge", "trust_seen"]
 IDENTITIES = {"delivery_event": "id", "administration_event": "sequence", "change_policy": "version"}
-PROFILE = "envarin.poc/postgres-v15/1"
+PROFILE = "envarin.poc/postgres-v16/1"
 LIMIT = 45 * 1024 * 1024
 SETTINGS = """SET LOCAL search_path=pg_catalog,public;
 SET LOCAL TIME ZONE 'UTC';
@@ -292,7 +292,7 @@ def restore(execute, state, streams, *, exercise=False):
     empty = " OR ".join(f"EXISTS (SELECT FROM {table})" for table in tables)
     query.append(f"""DO $$ BEGIN IF {empty} OR ({SCHEMA}) IS DISTINCT FROM
         ARRAY[{','.join(repr(t) for t in sorted(tables))}]::text[] THEN
-        RAISE EXCEPTION 'Need empty v15 target'; END IF; END $$;
+        RAISE EXCEPTION 'Need empty v16 target'; END IF; END $$;
         ALTER TABLE administration_event DISABLE TRIGGER project_audit;
         ALTER TABLE workload_trust DISABLE TRIGGER trust_guard;""")
     guarded = ("project_invite", "config_grant", "change_reviewer", "config_release", "schema_pipeline", "agent_job")

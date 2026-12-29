@@ -34,6 +34,12 @@ class IndependentProofTest {
             changed.set(i,json.getNodeFactory().textNode("different"));
             assertFalse(IndependentProof.verify(changed,evidence,"grant","quote"));
         }
+        var staged = fields.deepCopy().add("new-image").add("1800000000").add("1800003600");
+        assertTrue(IndependentProof.required(staged));
+        assertFalse(IndependentProof.verify(staged,json.createObjectNode(),"grant","quote"));
+        assertTrue(IndependentProof.verify(staged,evidence,"grant","quote"));
+        staged.set(10,staged.get(15));
+        assertFalse(IndependentProof.verify(staged,evidence,"grant","quote"));
         fields.remove(14);
         fields.add(encoder.encodeToString(generator.generateKeyPair().getPublic().getEncoded()));
         assertFalse(IndependentProof.verify(fields,evidence,"grant","quote"));

@@ -50,7 +50,7 @@ See the matching client's `integrations/protection/README.md` for trust boundari
 
 ## Attested deployments
 
-Upgrade the client, witness, recovery tools and server together. Apply [V14](../migrations/V14__workload_trust.sql) followed by [V15](../migrations/V15__continuous_trust.sql) and start a [new backup chain](../recovery/README.md). Extend the existing application role as in the disposable lab.
+Upgrade the client, witness, recovery tools and server together. Apply [V14](../migrations/V14__workload_trust.sql), [V15](../migrations/V15__continuous_trust.sql) and [V16](../migrations/V16__measurement_updates.sql), then start a [new backup chain](../recovery/README.md). Extend the existing application role as in the disposable lab.
 
 ```sql
 GRANT SELECT ON workload_trust, trust_current TO delivery_api;
@@ -72,6 +72,14 @@ For a service, POST the exact method and path in an `operation` field to `{base}
 
 Use `trust-list SET ENV` for purpose, deadline and suspension reason. Only successful proofs advance a nonzero silence window. The database checks deadlines inline, including when reusing an Agent result or a delegated CI grant. The application polls for overdue policies every five seconds in batches of up to 128 and appends suspensions to the project history. A late check-in cannot automatically reinstate the device. Monitor scheduler errors and database clock health. Denial depends on coordinator and database integrity. A signed verifier response does not force a malicious operator to enforce policy.
 
+### Signed OS baseline transitions
+
+Use the matching client checkout's `integrations/protection/ROLLOUT.md` to configure the customer-operated mTLS listener and local relay. A pinned verifier is required for an in-place OS update. Existing single-digest policies remain valid. Supply a manufacturer CRL bundle for all independent verifier commands.
+
+V16 allows an active device to keep its existing keys while staging a successor. The owner signs the entire unchanged policy with a new ID, the latest predecessor, a fresh candidate digest and a bounded start and retirement time. Each approved transition and first verified boot is committed to the witnessed stream. Staging copies the existing observation time. An expired window or overdue service denies access inline, even when the background sweep is delayed. Only the successful promotion request gets a ticket for the new state. Reusing an earlier measurement, carrying an old ticket across transitions or trying to reactivate a suspended identity through staging fails.
+
+After a restore, check the verifier markers against the latest witnessed policy. Recovery keeps the transition evidence and omits transient tickets and last-seen timestamps. Maintain clock synchronization between verifier and API. Monitor certificate expiration, revocation data freshness and deadlines independently.
+
 ### Exercise
 
 To run the isolated exercise, prepare the protected-device lab and build the client's `envarin-protection-test` image as described in `integrations/protection/README.md`. The example starts a temporary network-isolated software TPM. Its helper uses Docker only in this test. Never grant a workload Docker access for attestation.
@@ -80,4 +88,4 @@ To run the isolated exercise, prepare the protected-device lab and build the cli
 python3 examples/lab/run.py --client ../envarin --workload-identity --protected-device --attested-device
 ```
 
-The lab tries a wrong AK, verifies ticket isolation and replay prevention, obtains a leased credential, changes PCR 7 while a child application runs, and checks that reauthorization stops the child and records the suspension. It rejects a stale predecessor and retired keys before exercising a fresh owner-approved device and release. The CI fixture additionally activates an AK against a synthetic EK certificate, replays a measured boot log and requires an independent signature. The lab tests fresh Agent and witness proofs, silence suspension and denial of cached Agent results and delegated CI grants before the sweep. The verifier shares the isolated TPM container only in this test.
+The lab tries a wrong AK, verifies ticket isolation and replay prevention, obtains a leased credential, changes PCR 7 while a child application runs, and checks that reauthorization stops the child and records the suspension. It rejects a stale predecessor and retired keys before exercising a fresh owner-approved device and release. The CI fixture additionally activates an AK against a synthetic EK certificate, replays a measured boot log and requires an independent signature over mTLS. A second simulated boot promotes a dual-signed candidate and verifies that the owner cannot restage the retired digest on that enrollment. The lab tests fresh Agent and witness proofs, silence suspension and denial of cached Agent results and delegated CI grants before the sweep. The verifier shares the isolated TPM container only in this test.

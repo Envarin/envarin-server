@@ -15,7 +15,7 @@ final class IndependentProof {
     }
 
     static boolean required(JsonNode fields) {
-        return fields.size()==15 && !fields.get(14).asText().equals("-");
+        return fields.size()>=15 && !fields.get(14).asText().equals("-");
     }
 
     static boolean verify(JsonNode f, JsonNode evidence, String receipt, String digest) throws Exception {

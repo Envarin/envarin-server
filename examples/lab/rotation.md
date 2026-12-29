@@ -24,7 +24,7 @@ Keep table writes restricted to the migration owner and the append function. Qua
 
 The preparing and retiring requests commit to the complete current graph and their routing checks. The provider is external to this transaction. A successful retirement checkpoint means the owner has permission to attempt retirement. Only the subsequent verified checkpoint records successful provider verification. The server verifies the signed owner assertion and cannot independently verify the external authority.
 
-These records are permanent controls in the witnessed project stream. Start a new [V15 backup chain](../../recovery/README.md). Back up the provider, deployment inventory, policy and workload keys separately. Before resuming a restored coordinator, reconcile both credential versions at the external authority.
+These records are permanent controls in the witnessed project stream. Start a new [V16 backup chain](../../recovery/README.md). Back up the provider, deployment inventory, policy and workload keys separately. Before resuming a restored coordinator, reconcile both credential versions at the external authority.
 
 ## Customer-operated rotation Agent
 

@@ -49,6 +49,11 @@ final class TpmQuote {
     // Only a valid, correctly scoped quote may produce a measurement mismatch.
     static boolean matches(PublicKey ak, String nonce, String pcrs, String expected,
                            byte[] message, byte[] signature) throws GeneralSecurityException {
+        return expected.equals(measurement(ak,nonce,pcrs,message,signature));
+    }
+
+    static String measurement(PublicKey ak, String nonce, String pcrs,
+                              byte[] message, byte[] signature) throws GeneralSecurityException {
         Signature verifier = Signature.getInstance("SHA256withRSA");
         verifier.initVerify(ak);
         verifier.update(message);
@@ -65,6 +70,6 @@ final class TpmQuote {
         require(mask == selection(pcrs));
         var digest = field(b, 32);
         require(!b.hasRemaining() && digest.length == 32);
-        return MessageDigest.isEqual(digest, HexFormat.of().parseHex(expected));
+        return HexFormat.of().formatHex(digest);
     }
 }
