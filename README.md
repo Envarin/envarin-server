@@ -43,6 +43,14 @@ Follow the [configuration walkthrough](examples/lab/configuration.md) after prov
 
 A fresh share is required after each revision. The server sees rights, proposal kind, timing, sizes and routing metadata. The owner client resolves configuration inheritance and validates proposed entry changes locally. The automated lab exercises the full workflow and checks configuration and event rows for synthetic plaintext markers.
 
+## Shared sets and individual references
+
+Follow the [reference walkthrough](examples/lab/references.md) for aliases, whole-set imports, explicit secret selection and per-environment defaults. The holder resolves the encrypted graph locally. The server verifies all head digests and both signatures before saving the changed revisions in a single transaction. Use matching client and server checkouts for edits and proposal approvals.
+
+## Change management
+
+Follow the [approval walkthrough](examples/lab/changes.md) for per-environment rules, encrypted commit messages, reviewer enrollment and rollback. A live dependency can trigger a stricter consumer requirement. [Flyway V6](migrations/V6__configuration_changes.sql) and the [change control service](core/src/main/java/io/envarin/server/ChangeControl.java) keep the entire signed batch pending until it satisfies each applicable review policy.
+
 ## Workload releases and verification
 
 Follow the [deployment walkthrough](examples/lab/deployment.md) for exports, environment injection and private reports. The [release API](core/src/main/java/io/envarin/server/ReleaseResource.java) uses a dedicated Keycloak service account and a separately pinned workload key. [Flyway V5](migrations/V5__configuration_releases.sql) stores encrypted releases, one-use challenges, encrypted reports and export metadata. The server sees scope IDs and times. The owner checks signatures and opens the results locally. The earlier delivery fixture below remains a separate interoperability test.

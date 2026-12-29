@@ -221,7 +221,10 @@ def run(client, interactive, workspace=False):
                GRANT UPDATE(revoked_at) ON config_grant TO delivery_api;
                GRANT UPDATE(state) ON config_proposal TO delivery_api;
                GRANT SELECT, INSERT ON config_release, report_challenge, workload_report, config_export TO delivery_api;
-               GRANT UPDATE(revoked_at) ON config_release TO delivery_api;""")
+               GRANT UPDATE(revoked_at) ON config_release TO delivery_api;
+               GRANT SELECT, INSERT ON change_policy, change_reviewer, config_change, change_vote TO delivery_api;
+               GRANT UPDATE(state) ON config_change TO delivery_api;
+               GRANT UPDATE(removed_at) ON change_reviewer TO delivery_api;""")
         if sql("""SELECT has_table_privilege('delivery_api', 'delivery', 'UPDATE,DELETE')
                   OR has_table_privilege('delivery_api', 'delivery_event', 'UPDATE,DELETE')
                   OR has_column_privilege('delivery_api', 'delivery_grant', 'action', 'UPDATE')

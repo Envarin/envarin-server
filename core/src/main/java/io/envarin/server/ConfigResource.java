@@ -9,10 +9,12 @@ import jakarta.transaction.Transactional;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.Response;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.Set;
+import java.util.TreeMap;
 
 import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 
@@ -23,6 +25,7 @@ import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 @Transactional(rollbackOn = Exception.class)
 public class ConfigResource {
     @Inject AdminDb db;
+    @Inject ChangeControl control;
     @Inject ProvisionResource invitations;
     @HeaderParam("X-Envarin-Relationship") List<String> selected;
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -80,15 +83,26 @@ public class ConfigResource {
         return new Access(context,invitation);
     }
 
-    private void write(SetInfo set, AdminDb.Actor actor, byte[] input, String source) throws Exception {
+    private record Author(String fingerprint, JsonNode signing) {}
+
+    private Author author(AdminDb.Actor actor) throws Exception {
         var device = db.one("SELECT fingerprint,evidence::text AS public FROM member_device WHERE id=?",actor.device());
         var key = JSON.readTree((String)device.get("public")).get("signing");
-        var packet = ConfigPacket.verify(input,"revision",6,key);
+        return new Author((String)device.get("fingerprint"),key);
+    }
+
+    private ConfigPacket prepare(SetInfo set, Author author, byte[] input, String source) throws Exception {
+        var packet = ConfigPacket.verify(input,"revision",6,author.signing());
         int next = Math.addExact(set.revision(),1);
         var c = packet.context();
         allow(c.get(0).equals(set.project().toString()) && c.get(1).equals(set.id().toString())
-                && c.get(3).equals(device.get("fingerprint")) && c.get(5).equals(source));
+                && c.get(3).equals(author.fingerprint()) && c.get(5).equals(source));
         current(c.get(2).equals(Integer.toString(next)) && c.get(4).equals(set.digest()));
+        return packet;
+    }
+
+    private void append(SetInfo set, ConfigPacket packet, AdminDb.Actor actor) throws Exception {
+        int next = set.revision()+1;
         if (next==1) {
             db.update("INSERT INTO config_set VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
                     set.id(),set.project(),actor.device(),next,packet.digest());
@@ -101,11 +115,34 @@ public class ConfigResource {
         db.event(actor,"config-revision",set.id());
     }
 
+    // Serialize creation with commits. Newly created heads are not covered
+    // by row locks on the previously existing sets.
+    void lockGraph(UUID project, UUID holder) throws Exception {
+        db.one("SELECT pg_advisory_xact_lock(hashtextextended(?,0)) AS locked",
+                "envarin-sets/"+project+"/"+holder);
+    }
+
+    // Leave room in the native 512 KiB transport for an edit, its signatures
+    // and proposal evidence. Never publish a graph too big to reopen for edits.
+    private void checkCapacity(UUID project, UUID holder) throws Exception {
+        var totals=db.one("""
+                SELECT count(*) AS sets, sum(octet_length(r.packet::text)) AS bytes
+                FROM config_set s JOIN config_revision r ON r.set_id=s.id AND r.revision=s.head
+                WHERE s.project_id=? AND s.holder=?
+                """,project,holder);
+        if ((long)totals.get("sets")>64 || (long)totals.get("bytes")>320*1024)
+            throw new ClientErrorException(413);
+    }
+
     @POST @Path("projects/{project}/{set}") @Consumes(APPLICATION_JSON)
     public Response create(@PathParam("project") UUID project,@PathParam("set") UUID id,byte[] input) throws Exception {
         var actor = db.actor(selected);
         owner(actor,project);
-        write(new SetInfo(id,project,actor.device(),0,"initial"),actor,input,"edit");
+        lockGraph(project,actor.device());
+        var set = new SetInfo(id,project,actor.device(),0,"initial");
+        append(set,prepare(set,author(actor),input,"edit"),actor);
+        checkCapacity(project,actor.device());
+        control.invalidate(project,actor.device());
         return reply(Map.of("set",id,"revision",1));
     }
 
@@ -175,12 +212,95 @@ public class ConfigResource {
                 "packet",JSON.readTree((String)row.get("data"))));
     }
 
+    // The dependency graph is encrypted. The holder resolves all of its sets
+    // in the project locally, so the server needs no entry or reference names.
+    @GET @Path("{set}/peers")
+    public Response peers(@PathParam("set") UUID id) throws Exception {
+        var set = owned(id,db.actor(selected));
+        var peers = new ArrayList<Map<String,Object>>();
+        for (var row : db.rows("""
+                SELECT s.id,s.head,r.packet::text AS packet
+                FROM config_set s JOIN config_revision r ON r.set_id=s.id AND r.revision=s.head
+                WHERE s.project_id=? AND s.holder=? AND s.id<>? ORDER BY s.id LIMIT 64
+                """,set.project(),set.holder(),id)) {
+            peers.add(Map.of("set",row.get("id"),"project",set.project(),"revision",row.get("head"),
+                    "packet",JSON.readTree((String)row.get("packet"))));
+        }
+        if (peers.size()>=64) throw new ClientErrorException(413);
+        return reply(peers);
+    }
+
+    // Lock every head in a consistent order, including unchanged sources.
+    // The signature covers the complete read set and every resulting packet.
+    private Response commit(UUID id, UUID pid, byte[] input, UUID publishing) throws Exception {
+        var actor = db.actor(selected);
+        var project = (UUID)db.one("SELECT project_id FROM config_set WHERE id=? AND holder=?",
+                id,actor.device()).get("project_id");
+        owner(actor,project);
+        lockGraph(project,actor.device());
+        var author = author(actor);
+        var heads = new TreeMap<String,SetInfo>();
+        var parents = new TreeMap<String,String>();
+        for (var row : db.rows("""
+                SELECT id,head,digest FROM config_set WHERE project_id=? AND holder=?
+                ORDER BY id FOR UPDATE
+                """,project,actor.device())) {
+            UUID key = (UUID)row.get("id");
+            String digest = (String)row.get("digest");
+            parents.put(key.toString(),digest);
+            heads.put(key.toString(),new SetInfo(key,project,actor.device(),(int)row.get("head"),digest));
+        }
+        var target = heads.get(id.toString());
+        UUID supplier = pid==null ? null : (UUID)proposal(target,pid,actor).get("invitation");
+        String source = pid==null ? "edit" : pid.toString();
+        var body = ConfigPacket.parse(input,512*1024);
+        var updates = body.path("updates");
+        if (!body.isObject() || body.size()!=(body.has("governance")?6:5) || !body.path("scope").isTextual() || !body.path("digest").isTextual() || !updates.isObject() || !updates.has(id.toString())
+                || !body.has("signature") || !body.has("previous")) throw new BadRequestException();
+        current(JSON.valueToTree(parents).equals(body.get("previous")));
+        var packets = new TreeMap<String,ConfigPacket>();
+        var digests = new TreeMap<String,String>();
+        var versions = new TreeMap<String,Integer>();
+        for (var field : updates.properties()) {
+            var set = heads.get(field.getKey());
+            allow(set!=null);
+            String reason = set.id().equals(id) ? source : "resolve";
+            var packet = prepare(set,author,JSON.writeValueAsBytes(field.getValue()),reason);
+            packets.put(field.getKey(),packet);
+            digests.put(field.getKey(),packet.digest());
+            versions.put(field.getKey(),set.revision()+1);
+        }
+        var scope = body.get("scope").textValue();
+        String digest = ConfigPacket.verifyBatch(author.signing(),body.path("signature"),project,id,source,scope,parents,digests);
+        allow(digest.equals(body.get("digest").textValue()));
+        var gate = control.evaluate(actor,target,author.signing(),pid,supplier,body,publishing);
+        if (gate!=null) return gate;
+        control.invalidate(project,actor.device());
+        for (var update : packets.entrySet()) {
+            append(heads.get(update.getKey()),update.getValue(),actor);
+        }
+        checkCapacity(project,actor.device());
+        if (pid!=null) {
+            db.update("UPDATE config_proposal SET state='applied' WHERE id=? AND state='pending'",pid);
+            db.event(actor,"config-apply",pid);
+        }
+        return reply(Map.of("set",id,"revision",target.revision()+1,"updated",versions));
+    }
+
     @PUT @Path("{set}") @Consumes(APPLICATION_JSON)
     public Response edit(@PathParam("set") UUID id,byte[] input) throws Exception {
+        return commit(id,null,input,null);
+    }
+
+    @POST @Path("{set}/changes/{change}/publish")
+    public Response publishChange(@PathParam("set") UUID id,@PathParam("change") UUID change) throws Exception {
         var actor = db.actor(selected);
-        var set = owned(id,actor);
-        write(set,actor,input,"edit");
-        return reply(Map.of("set",id,"revision",set.revision()+1));
+        var stored = db.one("""
+                SELECT proposal,body::text AS body FROM config_change
+                WHERE id=? AND target=? AND author=? AND state='pending'
+                """,change,id,actor.device());
+        return commit(id,(UUID)stored.get("proposal"),
+                ((String)stored.get("body")).getBytes(java.nio.charset.StandardCharsets.UTF_8),change);
     }
 
     private static void scope(ConfigPacket packet, SetInfo set, Access access) {
@@ -304,13 +424,7 @@ public class ConfigResource {
 
     @PUT @Path("{set}/proposals/{proposal}") @Consumes(APPLICATION_JSON)
     public Response apply(@PathParam("set") UUID id,@PathParam("proposal") UUID pid,byte[] input) throws Exception {
-        var actor=db.actor(selected);
-        var set=owned(id,actor);
-        proposal(set,pid,actor);
-        write(set,actor,input,pid.toString());
-        db.update("UPDATE config_proposal SET state='applied' WHERE id=? AND state='pending'",pid);
-        db.event(actor,"config-apply",pid);
-        return reply(Map.of("set",id,"revision",set.revision()+1));
+        return commit(id,pid,input,null);
     }
 
     @DELETE @Path("{set}/proposals/{proposal}")

@@ -65,11 +65,11 @@ Future<String> configurationTest(
   );
   final head = await owner.admin.api('GET', 'sets/$set') as Json;
   final packet = head['packet'] as Json;
-  await deny(owner.admin.api('PUT', 'sets/$set', packet), 409);
+  await deny(owner.admin.api('PUT', 'sets/$set', packet), 400);
   await deny(owner.admin.api('PUT', 'sets/$set', {'value': 'example'}), 400);
   final modified = jsonDecode(jsonEncode(packet)) as Json;
   modified['context'][2] = '4';
-  await deny(owner.admin.api('PUT', 'sets/$set', modified));
+  await deny(owner.admin.api('PUT', 'sets/$set', modified), 400);
   await deny(member.admin.api('GET', 'sets/$set/revisions/3'));
   await deny(member.admin.api('PUT', 'sets/$set', packet));
   await deny(owner.run('inherit $set 2 $key $env'), 409);
@@ -226,6 +226,7 @@ Future<String> configurationTest(
   );
   await deny(partner.run(read));
   await deploymentTest(owner, member, set, env, invite, code, config);
+  await referenceTest(owner, member, project, env, test, invite, code);
   stdout.writeln('check-storage');
   check(stdin.readLineSync() == 'ok', 'Storage inspection');
   stdout.writeln('restart');

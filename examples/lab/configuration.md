@@ -25,7 +25,7 @@ Follow the [administration walkthrough](administration.md) through `receive INVI
 
 A value prompt accepts one line. A blank line is a valid empty value. Use `override SET REV ENTRY ENV` to set a replacement, `exclude SET REV ENTRY ENV` to omit the entry and `inherit SET REV ENTRY ENV` to follow the base again. Use `base` in place of ENV for a base value change. Every successful edit advances the revision. Use the latest number for the next command.
 
-For exports and workload integration, continue with the [deployment walkthrough](deployment.md) at revision 4.
+At revision 4 you can branch into the [shared-set walkthrough](references.md) or the [deployment walkthrough](deployment.md). The shared-set example makes additional edits, so use a fresh workspace for each walkthrough if you want to follow the printed revision numbers.
 
 ## Let a supplier replace a secret
 

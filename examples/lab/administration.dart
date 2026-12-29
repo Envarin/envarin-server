@@ -3,10 +3,13 @@ import 'dart:io';
 
 import 'package:envarin_cli/connect.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
-import 'package:envarin_crypto/scenario.dart' show Rejected;
+import 'package:envarin_crypto/scenario.dart'
+    show Rejected, Participant, LabRole;
 
 part 'configuration.dart';
 part 'deployment.dart';
+part 'references.dart';
+part 'changes.dart';
 
 void check(bool valid, String step) {
   if (!valid) throw StateError(step);
@@ -177,6 +180,7 @@ Future<void> main() async {
       identity,
       config,
     );
+    await changeTest(owner, partner, member, project, env, id, code, supplier);
     await deny(partner.run('revoke-invite $id'), 409);
     await owner.run('revoke-invite $id');
     await deny(member.run('read-set $configSet $id $code'));
@@ -194,7 +198,7 @@ Future<void> main() async {
     await owner.run('archive $project');
     await deny(direct.run('review $next'));
     stdout.writeln(
-      'PASS  Organization and project administration, targeted invitations, independent verification, approval, key rewrap, nine configuration revisions, scoped grants, proposals, exports, deployment, encrypted reports, restart, revocation and archive',
+      'PASS  Organization and project administration, targeted invitations, independent verification, approval, key rewrap, encrypted references, atomic updates, change policies, distinct approval votes, scoped grants, proposals, exports, deployment, encrypted reports, restart, revocation and archive',
     );
   } finally {
     for (final user in users) {

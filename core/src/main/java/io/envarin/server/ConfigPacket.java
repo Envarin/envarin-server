@@ -15,7 +15,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 record ConfigPacket(List<String> context, String json, String digest) {
     private static final String VERSION = "envarin.poc/config-v1";
@@ -46,12 +48,27 @@ record ConfigPacket(List<String> context, String json, String digest) {
     }
 
     static JsonNode parse(byte[] raw) {
-        if (raw == null || raw.length > 80000) throw new BadRequestException();
+        return parse(raw, 80000);
+    }
+
+    static JsonNode parse(byte[] raw, int limit) {
+        if (raw == null || raw.length > limit) throw new BadRequestException();
         try {
             var text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
             return JSON.readTree(text);
         } catch (IOException e) {
             throw new BadRequestException();
+        }
+    }
+
+    static String verifyBatch(JsonNode key, JsonNode signature, UUID project, UUID target,
+                            String source, String scope, Map<String,String> parents, Map<String,String> updates) throws IOException {
+        try {
+            var bytes = JSON.writeValueAsBytes(List.of(VERSION,"batch-v2",project,target,source,scope,parents,updates));
+            MemberProof.verify(key, signature, bytes);
+            return MemberProof.digest(bytes);
+        } catch (IllegalArgumentException ex) {
+            throw new ForbiddenException();
         }
     }
 
