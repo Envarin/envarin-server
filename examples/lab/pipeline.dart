@@ -192,11 +192,36 @@ Future<void> pipelineTest(
     if (attestation.isNotEmpty) {
       final trust = config['lease']['trust'];
       final policy = (await owner.run('trust-list $set $env') as List)
-          .singleWhere((row) => row['kind'] == 'ci');
+          .singleWhere((row) => row['target_id'] == trust['target']);
       check(
         policy['reason'] == 'promote' && policy['digest'] == trust['updated'],
         'Update committed',
       );
+      await deny(member.run('fleet-health $set $env'));
+      final plan = trust['plan'];
+      final paused = await fleetWait(owner, set, env, plan, 'pause');
+      check(
+        paused['released'] == 2 &&
+            ['promotion-timeout', 'proof-timeout'].contains(paused['reason']),
+        'Silent second wave must block the final device',
+      );
+      final health = await owner.run('fleet-health $set $env');
+      check(
+        (health['members'] as List).map((row) => row['status']).join(',') ==
+            'promoted,staged,queued',
+        'Central device report',
+      );
+      final resumed = await owner.run(
+        "fleet-control $set $env resume $plan ${paused['head']}",
+      );
+      await deny(
+        owner.run("fleet-control $set $env cancel $plan ${paused['head']}"),
+        409,
+      );
+      final stopped = await owner.run(
+        "fleet-control $set $env pause $plan ${resumed['id']}",
+      );
+      await owner.run("fleet-control $set $env cancel $plan ${stopped['id']}");
       final file = File(trust['file']);
       final prior = jsonDecode(await file.readAsString());
       prior['update']['digest'] = prior['digest'];
@@ -327,11 +352,24 @@ Future<Map<String, String>> monitor(
     }),
   );
   final target = newIdentifier();
-  final initial = await owner.run(
-    'trust-device $set $env $target initial ${file.path}',
-  );
+  await owner.run('trust-device $set $env $target initial ${file.path}');
   if (purpose == 'ci') {
     final staged = jsonDecode(await file.readAsString());
+    final targets = [target];
+    for (final Json reserve in t['reserve']) {
+      targets.add(newIdentifier());
+      await file.writeAsString(
+        jsonEncode({
+          ...staged as Json,
+          ...reserve,
+          'client': 'standby-${targets.length}',
+          'subject': newIdentifier(),
+        }),
+      );
+      await owner.run(
+        'trust-device $set $env ${targets.last} initial ${file.path}',
+      );
+    }
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     staged['update'] = {
       'digest': t['updated'],
@@ -339,9 +377,29 @@ Future<Map<String, String>> monitor(
       'retire': now + 900,
     };
     await file.writeAsString(jsonEncode(staged));
-    await owner.run(
-      "trust-device $set $env $target ${initial['id']} ${file.path} ${file.path}.signed",
+    final baseline = await owner.run(
+      "fleet-baseline $set $env image-2 7 ${t['new']} ${t['updated']}",
     );
+    final group = await owner.run(
+      "fleet-group $set $env runners ${targets.join(',')}",
+    );
+    final run = await owner.run(
+      "fleet-rollout $set $env ${group['id']} ${baseline['id']} 1 1 0 25 ${now - 5} ${now + 900}",
+    );
+    final plan = run['id'];
+    t['plan'] = plan;
+    t['target'] = target;
+    final canary = await fleetWait(owner, set, env, plan, 'wave');
+    check(
+      canary['released'] == 1 && canary['reason'] == 'canary',
+      'Canary first',
+    );
+    await deny(
+      owner.run(
+        'fleet-export $set $env $plan ${targets.last} ${file.path}.early',
+      ),
+    );
+    await owner.run('fleet-export $set $env $plan $target ${file.path}.signed');
     stdout.writeln('install-ci');
     check(stdin.readLineSync() == 'ok', 'Install signed baseline');
   }
@@ -351,4 +409,22 @@ Future<Map<String, String>> monitor(
     'ENVARIN_PCRS': '7',
     'ENVARIN_AK': '0x8100001${index + 1}',
   };
+}
+
+Future<Json> fleetWait(
+  User owner,
+  String set,
+  String env,
+  String plan,
+  String action,
+) async {
+  for (int i = 0; i < 100; i++) {
+    final health = await owner.run('fleet-health $set $env');
+    final row = (health['rollouts'] as List).singleWhere(
+      (r) => r['rollout'] == plan,
+    );
+    if (row['action'] == action) return row;
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
+  throw StateError('Expected fleet action $action');
 }

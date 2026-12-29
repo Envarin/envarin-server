@@ -104,6 +104,23 @@ class Recovery(unittest.TestCase):
             with self.assertRaises(recover.Rejected):
                 recover.continuity(state, changed)
 
+    def test_fleet_pause_cannot_be_replaced_or_dropped(self):
+        state = empty()
+        state["project"] = [row(id="p")]
+        state["audit_cursor"] = [row(project_id="p")]
+        event = row(project_id="p", id="r", state="pause")
+        state["fleet_event"] = [event]
+        frames = {"p": [["p"] * 5 + ["fleet-trust", "r"] + ["-"] * 5 +
+                        [recover.digest(event.encode()), "-"]]}
+        recover.validate_streams(state, frames)
+        for replacement in ([], [event.replace("pause", "resume")]):
+            changed = copy.deepcopy(state)
+            changed["fleet_event"] = replacement
+            with self.assertRaises(recover.Rejected):
+                recover.validate_streams(changed, frames)
+            with self.assertRaises(recover.Rejected):
+                recover.continuity(state, changed)
+
     def test_witnessed_review_prevents_grant_resurrection(self):
         state = empty()
         bindings = [dict(kind="agent", id="a", set_id="s", revision=2),

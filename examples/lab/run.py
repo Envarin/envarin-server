@@ -208,6 +208,8 @@ def run(client, interactive, workspace=False, lease=None):
                GRANT SELECT, INSERT, UPDATE, DELETE ON selection_challenge, selected_identity TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(revoked_at) ON member_device TO delivery_api;
                GRANT SELECT ON secret_rotation, workload_trust, trust_current TO delivery_api;
+               GRANT SELECT ON fleet_event,fleet_current,fleet_members TO delivery_api;
+               GRANT EXECUTE ON FUNCTION fleet_tick(uuid),fleet_record(uuid,uuid,uuid,text,int,text,jsonb) TO delivery_api;
                GRANT EXECUTE ON FUNCTION trust_sweep() TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(observed_at) ON trust_seen TO delivery_api;
                GRANT EXECUTE ON FUNCTION trust_append(jsonb,text) TO delivery_api;
@@ -242,6 +244,7 @@ def run(client, interactive, workspace=False, lease=None):
                GRANT UPDATE(removed_at) ON change_reviewer TO delivery_api;""")
         if sql("""SELECT has_table_privilege('delivery_api', 'delivery', 'UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','administration_event','UPDATE,DELETE')
+                  OR has_table_privilege('delivery_api','fleet_event','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','workload_trust','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','secret_rotation','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','access_review','INSERT,UPDATE,DELETE')
@@ -252,6 +255,9 @@ def run(client, interactive, workspace=False, lease=None):
                   OR has_column_privilege('delivery_api', 'delivery_grant', 'action', 'UPDATE')
                   OR has_column_privilege('delivery_api', 'delivery_slot', 'source_pin', 'UPDATE');""") != "f":
             raise RuntimeError("The runtime database role has excessive privileges")
+        if lease and lease.attested_device:
+            sql((HERE/"fleet.sql").read_text())
+            print("PASS  Fleet monitor pauses a silent canary, enforces soak and completes all waves")
         # Drop migration credentials before starting the API used by the clients.
         settings.pop("QUARKUS_FLYWAY_USERNAME")
         settings.pop("QUARKUS_FLYWAY_PASSWORD")

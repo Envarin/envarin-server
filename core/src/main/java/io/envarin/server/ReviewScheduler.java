@@ -33,6 +33,27 @@ class ReviewScheduler {
     // One atomic statement. PostgreSQL serializes concurrent pollers per environment.
     void monitor() {
         run("SELECT trust_sweep()", "device suspensions");
+        // Autocommit one locked transition per rollout. A failed stage in
+        // one environment must not roll back decisions for another.
+        try (var connection=database.getConnection();
+             var plans=connection.prepareStatement(
+                "SELECT rollout FROM fleet_current WHERE action IN ('rollout','wave','resume')");
+             var tick=connection.prepareStatement("SELECT fleet_tick(?)")) {
+            plans.setQueryTimeout(30);
+            tick.setQueryTimeout(30);
+            try (var rows=plans.executeQuery()) {
+                while (rows.next()) {
+                    try {
+                        tick.setObject(1,rows.getObject(1));
+                        tick.execute();
+                    } catch (SQLException ex) {
+                        LOG.error("Fleet rollout check failed, will retry",ex);
+                    }
+                }
+            }
+        } catch (SQLException | RuntimeException ex) {
+            LOG.error("Fleet monitor unavailable, will retry",ex);
+        }
     }
 
     void sweep() {

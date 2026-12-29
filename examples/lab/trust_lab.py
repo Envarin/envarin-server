@@ -1,5 +1,7 @@
 """Supply three pinned test AKs and a synthetic verifier. Keep simulator state isolated from any host TPM."""
+import base64
 import hashlib
+import secrets
 import json
 import os
 import shlex
@@ -19,6 +21,12 @@ def prepare(lease, client, home, issuer, api):
     keys = json.loads(sp.check_output([*cmd,"init"],stdin=sp.DEVNULL,timeout=20))
     if len(set(keys))!=3:
         raise RuntimeError("Duplicate fixture AK")
+    # Two synthetic inventory records never get access to a service account.
+    import cryptography.hazmat.primitives.asymmetric.rsa as rsa
+    from cryptography.hazmat.primitives import serialization
+    reserve = [dict(pin=base64.b64encode(secrets.token_bytes(32)).decode(),ak=base64.b64encode(
+        rsa.generate_private_key(public_exponent=65537,key_size=2048).public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()) for _ in range(2)]
     def adapter(name, command):
         helper=home/name
         helper.write_text("#!/bin/sh\nexport HOME="+shlex.quote(os.environ["HOME"])+
@@ -47,6 +55,6 @@ def prepare(lease, client, home, issuer, api):
     path, directory=profile(future,issuer,api,"lab-leased")
     digest=lambda value: hashlib.sha256(value).digest()
     first=digest(bytes(32)+bytes.fromhex("55"*32))
-    lease.settings["trust"]=dict(helper=helper,verifier=verifier,keys=keys, old=digest(bytes(32)).hex(),
+    lease.settings["trust"]=dict(helper=helper,verifier=verifier,keys=keys,reserve=reserve, old=digest(bytes(32)).hex(),
         new=digest(first).hex(),updated=digest(digest(first+bytes.fromhex("55"*32))).hex(),
         profile=str(path),directory=str(directory),file=str(home/"trust.json"))

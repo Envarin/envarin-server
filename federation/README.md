@@ -50,9 +50,11 @@ See the matching client's `integrations/protection/README.md` for trust boundari
 
 ## Attested deployments
 
-Upgrade the client, witness, recovery tools and server together. Apply [V14](../migrations/V14__workload_trust.sql), [V15](../migrations/V15__continuous_trust.sql) and [V16](../migrations/V16__measurement_updates.sql), then start a [new backup chain](../recovery/README.md). Extend the existing application role as in the disposable lab.
+Upgrade the client, witness, recovery tools and server together. Apply [V14](../migrations/V14__workload_trust.sql), [V15](../migrations/V15__continuous_trust.sql), [V16](../migrations/V16__measurement_updates.sql) and [V17](../migrations/V17__fleet_trust.sql), then start a [new backup chain](../recovery/README.md). Extend the existing application role as in the disposable lab.
 
 ```sql
+GRANT SELECT ON fleet_event, fleet_current, fleet_members TO delivery_api;
+GRANT EXECUTE ON FUNCTION fleet_tick(uuid), fleet_record(uuid,uuid,uuid,text,int,text,jsonb) TO delivery_api;
 GRANT SELECT ON workload_trust, trust_current TO delivery_api;
 GRANT SELECT, INSERT, UPDATE(observed_at) ON trust_seen TO delivery_api;
 GRANT EXECUTE ON FUNCTION trust_sweep() TO delivery_api;
@@ -80,6 +82,21 @@ V16 allows an active device to keep its existing keys while staging a successor.
 
 After a restore, check the verifier markers against the latest witnessed policy. Recovery keeps the transition evidence and omits transient tickets and last-seen timestamps. Maintain clock synchronization between verifier and API. Monitor certificate expiration, revocation data freshness and deadlines independently.
 
+### Environment fleet management
+
+Use the matching client checkout's `protocol/fleet.md` for the owner workflow. All paths below require a selected, active owner relationship and the device that owns the environment. The base is `/v1/fleet/sets/{set}/environments/{env}`. The set proves project ownership. Resources are shared across sets in that environment.
+
+| Request | Purpose |
+| --- | --- |
+| GET base | Counts, device observations, catalog, rollout heads and active membership |
+| GET `/prepare/{group}/{baseline}` | Signed catalog entries and enrollment evidence for local signing |
+| POST base | Dual-signed creation or owner control with the expected rollout head |
+| GET `/rollouts/{plan}/stages/{target}` | Released stage for the named device while still pending |
+
+The monitor polls every five seconds. Each tick locks its environment, checks owner and device liveness, verifies the observation gate and uses one transaction for a whole wave. Another scheduler skips a locked environment. Failures are isolated per rollout. A paused plan retains its reservation. An owner may resume after checking health or cancel future releases. Staged and promoted devices retain their existing trust deadlines and measurements.
+
+The database contains pre-signed packets. Protect database access and backups. Direct table mutation is disallowed for the runtime role. The API and scheduler enforce sequencing. An operator with control of those components can withhold data or release a pre-signed packet early. Require independent confirmation of the signed policy ID and wave at the customer deployment boundary. The project witness commits to fleet events. V17 recovery verifies their continuity and excludes transient observations.
+
 ### Exercise
 
 To run the isolated exercise, prepare the protected-device lab and build the client's `envarin-protection-test` image as described in `integrations/protection/README.md`. The example starts a temporary network-isolated software TPM. Its helper uses Docker only in this test. Never grant a workload Docker access for attestation.
@@ -88,4 +105,4 @@ To run the isolated exercise, prepare the protected-device lab and build the cli
 python3 examples/lab/run.py --client ../envarin --workload-identity --protected-device --attested-device
 ```
 
-The lab tries a wrong AK, verifies ticket isolation and replay prevention, obtains a leased credential, changes PCR 7 while a child application runs, and checks that reauthorization stops the child and records the suspension. It rejects a stale predecessor and retired keys before exercising a fresh owner-approved device and release. The CI fixture additionally activates an AK against a synthetic EK certificate, replays a measured boot log and requires an independent signature over mTLS. A second simulated boot promotes a dual-signed candidate and verifies that the owner cannot restage the retired digest on that enrollment. The lab tests fresh Agent and witness proofs, silence suspension and denial of cached Agent results and delegated CI grants before the sweep. The verifier shares the isolated TPM container only in this test.
+The lab tries a wrong AK, verifies ticket isolation and replay prevention, obtains a leased credential, changes PCR 7 while a child application runs, and checks that reauthorization stops the child and records the suspension. It rejects a stale predecessor and retired keys before exercising a fresh owner-approved device and release. The CI fixture additionally activates an AK against a synthetic EK certificate, replays a measured boot log and requires an independent signature over mTLS. A three-device rollout releases a CI canary. A second simulated boot promotes its dual-signed candidate and verifies that the owner cannot restage the retired digest on that enrollment. An unresponsive second device blocks release to the third. The separate [rollback-only SQL fixture](../examples/lab/fleet.sql) simulates observations to cover silent canaries, soak time and completion. The lab tests fresh Agent and witness proofs, silence suspension and denial of cached Agent results and delegated CI grants before the sweep. The verifier shares the isolated TPM container only in this test.

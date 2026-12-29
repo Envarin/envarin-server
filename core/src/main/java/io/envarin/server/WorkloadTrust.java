@@ -83,6 +83,11 @@ class WorkloadTrust {
             allow(silence==0 || (silence>=30 && silence<=604800));
         }
         if (f.size()==18) {
+            if (!db.rows("""
+                SELECT 1 FROM fleet_members m JOIN fleet_current r USING(rollout)
+                WHERE m.environment_id=? AND m.target_id=?
+                AND (r.action NOT IN ('cancel','complete') OR m.stage->'fields'->>3=?) LIMIT 1
+                """,env,AdminDb.id(fields.get(2)),fields.get(3)).isEmpty()) throw new ClientErrorException(409);
             allow(IndependentProof.required(f) && !"initial".equals(fields.get(4))
                 && fields.get(15).matches("[0-9a-f]{64}") && !fields.get(15).equals(fields.get(10))
                 && fields.get(16).matches("[1-9][0-9]{9}") && fields.get(17).matches("[1-9][0-9]{9}"));
@@ -253,12 +258,13 @@ class WorkloadTrust {
             append(event,"active");
             policy=next;
         }
-        if (f.path(13).asInt()>0) {
-            db.update("""
-                INSERT INTO trust_seen(policy) SELECT id FROM trust_current WHERE id=? AND deadline>clock_timestamp()
-                ON CONFLICT(policy) DO UPDATE SET observed_at=clock_timestamp()
-                """,policy);
-        }
+        // Preserve the last successful proof even for sporadic devices
+        // with no mandatory silence window. Fleet decisions require it.
+        db.update("""
+            INSERT INTO trust_seen(policy) SELECT id FROM trust_current WHERE id=?
+                AND (deadline IS NULL OR deadline>clock_timestamp())
+            ON CONFLICT(policy) DO UPDATE SET observed_at=clock_timestamp()
+            """,policy);
         var ticket = random();
         db.update("UPDATE quote_challenge SET ticket_hash=? WHERE nonce=? AND expires_at>clock_timestamp()",
                 hash(ticket),nonce);

@@ -256,8 +256,11 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                                 raise RuntimeError("The silent device remained trusted")
                             if sql("SELECT count(*) FROM trust_seen t JOIN trust_current c ON c.id=t.policy WHERE c.kind<>'workload'") != "3":
                                 raise RuntimeError("Missing monitored services")
-                            if sql("SELECT count(*) FROM workload_trust WHERE evidence->>'reason' IN ('stage','promote')")!="2":
+                            if sql("SELECT count(*) FROM workload_trust WHERE evidence->>'reason' IN ('stage','promote')")!="3":
                                 raise RuntimeError("Missing witnessed OS update")
+                            if sql("SELECT count(*) FROM fleet_event WHERE action='wave'")!="2":
+                                raise RuntimeError("Missing witnessed waves")
+                            print("PASS  Canary first, staged batch, automatic pause, role isolation and stale control rejection")
                             print("PASS  mTLS, signed CI baseline, measured OS promotion and retired baseline rejection")
                             print("PASS  Scheduled suspension and fresh proofs for CI, Agent and witness")
                         for table in ("agent_job", "schema_pipeline", "schema_submission", "config_revision", "config_change", "administration_event"):
