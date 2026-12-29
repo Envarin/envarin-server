@@ -1,6 +1,6 @@
 # Environment access reviews
 
-Apply [V12](../../migrations/V12__access_reviews.sql) after V11 and use matching client, Agent and recovery builds. Follow `protocol/access-reviews.md` in the client checkout for the owner's CLI workflow. Use synthetic data. Start a new backup chain and retain the prior build for V11 archives.
+Apply [V12](../../migrations/V12__access_reviews.sql) after V11 and use matching client, Agent and recovery builds. Follow `protocol/access-reviews.md` in the client checkout for the owner's CLI workflow. Use synthetic data. The current [recovery tools](../../recovery/README.md) also require V13. Start a new backup chain after migration and retain matching builds for older archives.
 
 ## Run and observe
 

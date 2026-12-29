@@ -4,6 +4,10 @@ This Java 21 proof of concept delivers a signed, encrypted test bundle from a pu
 
 **Synthetic data only.** The server accepts fixed experimental profiles. The project workflow uses a synthetic value to provision a recipient device. The owner can then share encrypted configuration sets with that device. Recovery for these sets is outside the experiment.
 
+## Automated secret rotation
+
+The [rotation lab](examples/lab/rotation.md) covers external API keys, governed updates to linked sets, deployment checks, revocation verification and restart recovery.
+
 ## Automated access reviews
 
 The [access review guide](examples/lab/access-reviews.md) covers per-environment schedules, signed recertification, automatic suspension, grant retirement and recovery checks.

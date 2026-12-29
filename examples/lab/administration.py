@@ -6,6 +6,7 @@ import select
 import secrets
 import subprocess as sp
 import tempfile
+import sys
 from uuid import UUID
 
 import membership
@@ -71,6 +72,8 @@ def test(client, issuer, api, passwords, restart, sql):
                       env={**os.environ, "ENVARIN_POC_DEVICE": str(binary)}) as peer:
             try:
                 peer.stdin.write(json.dumps(dict(issuer=issuer, api=api, identities=identities,
+                    python=sys.executable, authority=str(client / "integrations/rotation"),
+                    rotation_adapter=str(HERE / "rotation_adapter.py"),
                     agent=str(agent), witness_secret=passwords["LAB_WITNESS_SECRET"], agent_secret=passwords["LAB_AGENT_SECRET"],
                     schema=passwords["LAB_SCHEMA_SECRET"], deployer=passwords["LAB_DEPLOYER_SECRET"], publisher=passwords["LAB_PUBLISHER_SECRET"],
                     cli=str(client / "apps/cli/bin/envarin.dart"))) + "\n")
@@ -134,6 +137,13 @@ def test(client, issuer, api, passwords, restart, sql):
                                 sql("SELECT count(*) FROM audit_index WHERE source_id IS NULL") != "2":
                             raise RuntimeError("Incorrect source expiration")
                         print("PASS  Signed retention, overlapping holds, authorized expiration and environment isolation")
+                        peer.stdin.write("ok\n")
+                        peer.stdin.flush()
+                    elif message == "check-rotation":
+                        if sql("""SELECT count(*) FROM secret_rotation WHERE packet->'context'->>7='verified'""") != "1" or \
+                                sql("SELECT count(*) FROM secret_rotation WHERE packet::text LIKE '%ROTATION_FIXTURE%'") != "0":
+                            raise RuntimeError("Unexpected rotation history")
+                        print("PASS  External key overlap, live consumers, quorum, signed rollout checks, lost ACK and revocation verification")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
                     elif message == "check-retirements":

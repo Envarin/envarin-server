@@ -207,6 +207,8 @@ def run(client, interactive, workspace=False):
                GRANT SELECT, UPDATE(lock_marker) ON membership, organization TO delivery_api;
                GRANT SELECT, INSERT, UPDATE, DELETE ON selection_challenge, selected_identity TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(revoked_at) ON member_device TO delivery_api;
+               GRANT SELECT ON secret_rotation TO delivery_api;
+               GRANT EXECUTE ON FUNCTION rotation_append(jsonb,text) TO delivery_api;
                GRANT SELECT ON review_state, review_queue, access_review TO delivery_api;
                GRANT EXECUTE ON FUNCTION review_decide(uuid,jsonb),review_sweep(uuid) TO delivery_api;
                GRANT SELECT ON audit_cursor, audit_stream, audit_retention TO delivery_api;
@@ -236,6 +238,7 @@ def run(client, interactive, workspace=False):
                GRANT UPDATE(removed_at) ON change_reviewer TO delivery_api;""")
         if sql("""SELECT has_table_privilege('delivery_api', 'delivery', 'UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','administration_event','UPDATE,DELETE')
+                  OR has_table_privilege('delivery_api','secret_rotation','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','access_review','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','audit_control','INSERT,UPDATE,DELETE')
                   OR has_table_privilege('delivery_api','audit_index','INSERT,UPDATE,DELETE')

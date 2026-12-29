@@ -2,12 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:envarin_cli/connect.dart';
+import 'package:envarin_cli/rotation_policy.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 import 'package:envarin_crypto/scenario.dart'
     show Rejected, Participant, LabRole;
 
 part 'configuration.dart';
 part 'deployment.dart';
+part 'rotation.dart';
 part 'references.dart';
 part 'schemas.dart';
 part 'changes.dart';
@@ -207,6 +209,7 @@ Future<void> main() async {
     await deny(owner.run(confirm), 409);
     await owner.run('review-schedule $env user mandatory 86400 60 $id');
     await member.admin.api('GET', 'access/$id');
+    await rotationTest(owner, member, project, env, id, code, config);
     await pipelineTest(owner, member, project, env, id, code, config);
     await deny(partner.run('revoke-invite $id'), 409);
     await owner.run('review-schedule $env organization enforced 1 1 $id');
