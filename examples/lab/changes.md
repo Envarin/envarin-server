@@ -15,6 +15,14 @@ The API uses existing V20 tables. The access list indicates reviewer assignments
 
 Run `python3 examples/lab/flutter_check.py ../envarin` after `./mvnw -q verify` for the connected Dart scenario with disposable Keycloak and PostgreSQL. It covers rejection, cancellation, stale changes, device codes, repeat votes, a governed timeout update with automatic grant refresh and publication of a signed Agent enrollment.
 
+## Inspect and restore a revision in Flutter
+
+From the same owner device, open **History** in the project and select the set. Compare the current environment with its earlier revision. Select **Preview rollback** next to the desired version. Check the impact on all environments and dependent sets, enter a commit message and confirm. Use **Review inbox** and **Changes** to approve and publish if required. The request creates a new revision and retains the original history.
+
+The existing owner-only `GET /v1/sets/{set}/history` route now returns the parent digest and source from each packet. It links published governed updates by matching the set, revision and complete stored packet. It never includes a decrypted note or entry. No schema or runtime grants change. Use matching server and client builds.
+
+The connected test checks that recipients cannot fetch owner history, compares a timeout between environments and revisions, waits for approval before restoring the old timeout, checks the refreshed recipient share and rejects reuse of a stale preview.
+
 ## Enroll two reviewers
 
 Keep the existing lab-member invitation as INVITE1 and its independently checked code as CODE1. To provision lab-partner as an additional reviewer, get that user's subject UUID with `account`. The user must act through the original partner organization relationship.

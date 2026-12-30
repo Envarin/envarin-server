@@ -7,6 +7,19 @@ The [automated scenario](references.dart) covers whole sets, aliased entries, ne
 python3 examples/lab/run.py --client ../envarin
 ```
 
+## Connected Flutter example
+
+Run `python3 examples/lab/flutter_workspace.py --client ../envarin --macos` from the server checkout. Use the disposable owner account and one device throughout. Create a test project, a Production environment and three sets named Shared, API and Worker.
+
+1. In Shared, add a test timeout variable and a synthetic secret to Production.
+2. In **References**, select API and Production. Add Shared as a live whole-set reference with prefix `UP_`. Leave the secret unchecked. Review and submit. Only the prefixed variable should appear in API.
+3. Select Worker and import the timeout from Shared as a pinned single entry. Pick a revision that contains the timeout.
+4. Change the timeout in Shared. The preview should list Shared and API. Worker should stay at its pinned value. After publication inspect the graph, then move the Worker pin to the new revision and review the separate change.
+
+The [connected test](flutter_check.py) also exercises nested references, secret selection, historical pins, cycle prevention, stale previews, overrides and approval before removal.
+
+## CLI setup
+
 For a manual run, follow [configuration setup](configuration.md) through revision 4. Use only synthetic inputs. Keep the owner session on the same laptop. Call the original queue set QUEUE. Copy its host and token entry IDs from `view QUEUE ENV` as HOST and TOKEN. Replace all uppercase placeholders below with actual IDs. If your token expires, reconnect and use `switch` for the same device.
 
 ## Connect two consumers

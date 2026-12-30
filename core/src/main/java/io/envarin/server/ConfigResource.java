@@ -204,11 +204,20 @@ public class ConfigResource {
 
     @GET @Path("{set}/history")
     public Response history(@PathParam("set") UUID id) throws Exception {
-        owned(id,db.actor(selected));
+        var owner=owned(id,db.actor(selected));
         return reply(db.rows("""
-                SELECT revision,digest,created_at::text AS created FROM config_revision
-                WHERE set_id=? ORDER BY revision DESC
-                """,id));
+                SELECT r.revision,r.digest,r.created_at::text AS created,
+                       r.packet->'context'->>4 AS parent,r.packet->'context'->>5 AS source,
+                       published.id AS change_id,published.target
+                FROM config_revision r
+                LEFT JOIN (
+                    SELECT id,target,body->'updates'->? AS packet FROM config_change
+                    WHERE author=? AND state='published' AND jsonb_exists(body->'updates',?)
+                ) published ON published.packet->'context'->>1=r.set_id::text
+                    AND published.packet->'context'->>2=r.revision::text
+                    AND published.packet=r.packet
+                WHERE r.set_id=? ORDER BY r.revision DESC
+                """,id.toString(),owner.holder(),id.toString(),id));
     }
 
     @GET @Path("{set}/revisions/{version}")
