@@ -126,22 +126,49 @@ def lease_checks(peer, line, issuer, api, binary, tmp):
     if line() != "LEASE":
         raise RuntimeError("Missing lease setup")
     lab = lease_fixture
-    directory = tmp / "leased"
-    unlock = secrets.token_urlsafe(24)
-    membership.vault(binary, directory, secrets.token_urlsafe(24), unlock)
-    command = {"op":"config","operation":{"type":"deploy","request":{"action":"key"}}}
-    result = sp.run([binary, "vault", "member", "project", directory, "laptop"],
-                    text=True, input=unlock+"\n"+json.dumps(command)+"\n", check=True, capture_output=True)
-    metadata = dict(json.loads(result.stdout)["ok"], binding=lab.settings["binding"],
+    runtime = {"ENVARIN_POC_DEVICE":str(binary),
+               "ENVARIN_KUBERNETES_TOKEN_FILE":lab.settings["projected"]}
+    if protected_device:
+        sys.path.insert(0, str(client/"integrations/protection"))
+        from machine_fixture import profile
+        path, directory = profile(tmp, issuer, api, "lab-leased")
+        plan = json.loads(sp.check_output(
+            ["dart", "run", "tool/check_server.dart", "--device-plan", issuer, api, ORIGIN],
+            cwd=client/"apps/flutter", input=path.read_text(), text=True, timeout=30))
+        label, credentials = "worker", ""
+        path.write_bytes(plan["files"]["worker.json"].encode())
+        script = tmp/"provision-worker.sh"
+        script.write_text(plan["files"][script.name])
+        (tmp/"envarin-device").symlink_to(binary)
+        (tmp/"envarin-cli").symlink_to(tmp/"cli")
+        runtime.update(ENVARIN_DEVICE_PROFILE=str(path), ENVARIN_DEVICE_PROFILE_SHA256=plan["digest"])
+
+        def provision():
+            return sp.check_output(["/bin/sh", script], env={"ENVARIN_DEVICE_PROFILE":str(path)},
+                                   stdin=sp.DEVNULL, text=True, timeout=35).strip()
+
+        pin = provision()
+        contact = json.loads((directory/"device.public").read_bytes())
+        if not pin or pin != provision() or contact != json.loads((directory/"device.public").read_bytes()):
+            raise RuntimeError("Device changed across restarts")
+        key = dict(pin=pin, contact=contact)
+        print("PASS  Flutter device plan, pinned SoftHSM bootstrap and stable device after restart")
+    else:
+        directory = tmp / "leased"
+        label, credentials = "laptop", secrets.token_urlsafe(24)+"\n"
+        membership.vault(binary, directory, secrets.token_urlsafe(24), credentials.strip())
+        command = {"op":"config","operation":{"type":"deploy","request":{"action":"key"}}}
+        result = sp.run([binary, "vault", "member", "project", directory, label],
+                        text=True, input=credentials+json.dumps(command)+"\n", check=True, capture_output=True)
+        key = json.loads(result.stdout)["ok"]
+    metadata = dict(key, binding=lab.settings["binding"],
                     profile=base64.b64encode(lab.profile.read_bytes()).decode())
     print(json.dumps(metadata), file=peer.stdin, flush=True)
     release = json.loads(line())
     def launch(action, *args):
-        return sp.run([tmp/"cli", "workload", action, directory, "laptop", issuer, api, "lab-leased",
+        return sp.run([tmp/"cli", "workload", action, directory, label, issuer, api, "lab-leased",
                        release["id"], release["receipt"], str(uuid.uuid4()), *args],
-                      env={"ENVARIN_POC_DEVICE":str(binary),
-                           "ENVARIN_KUBERNETES_TOKEN_FILE":lab.settings["projected"]},
-                      input=unlock+"\n", capture_output=True, text=True, timeout=65)
+                      env=runtime, input=credentials, capture_output=True, text=True, timeout=65)
     if launch("run", "--", sys.executable, "-c", "pass").returncode == 0:
         raise RuntimeError("Ordinary execution accepted a leased release")
     result = launch("run-leased", lab.profile, "--", sys.executable, lab.program, str(lab.port))
@@ -350,6 +377,9 @@ def test(issuer, api, passwords):
 
 
 if __name__ == "__main__":
+    protected_device = "--protected-device" in sys.argv[2:]
+    if protected_device and "--workload-identity" not in sys.argv[2:]:
+        sys.exit("--protected-device requires --workload-identity")
     client = Path(sys.argv[1]).resolve()
     sp.run(["cargo","build","--locked","--release","--bin","envarin-device","-p","envarin-core"],cwd=client,check=True)
     sp.run(["dart","pub","get","--enforce-lockfile"],cwd=client / "apps/agent",check=True)
