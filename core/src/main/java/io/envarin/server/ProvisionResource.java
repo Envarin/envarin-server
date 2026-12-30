@@ -75,12 +75,21 @@ public class ProvisionResource {
         var actor=db.actor(selected);
         return db.rows("""
                 SELECT i.id,i.state,i.subject,i.organization_id,e.project_id,i.environment_id,
-                    p.name AS project,e.name AS environment,
+                    p.name AS project,e.name AS environment,organization.display_name AS organization_name,
+                    org_owner.display_name AS owner_name,
+                    person.display_name AS recipient_name, device.display_name AS device_name,
+                    tag.label AS organization_alias, device.fingerprint AS device_fingerprint,
                     CASE WHEN o.membership_id=? THEN e.owner_device=? ELSE i.device IS NULL OR i.device=? END AS usable,
                     i.expires_at<clock_timestamp() AS expired,o.membership_id=? AS outgoing
                 FROM project_invite i JOIN project_environment e ON e.id=i.environment_id
                 JOIN project p ON p.id=e.project_id JOIN organization_owner o ON o.organization_id=p.organization_id
-                JOIN membership m ON m.id=? WHERE p.archived_at IS NULL AND
+                JOIN membership m ON m.id=?
+                JOIN organization org_owner ON org_owner.id=p.organization_id
+                LEFT JOIN organization ON organization.id=i.organization_id
+                LEFT JOIN membership person ON person.id=i.recipient
+                LEFT JOIN member_device device ON device.id=i.device AND device.membership_id=person.id
+                LEFT JOIN contact_alias tag ON tag.owner_id=m.id AND tag.target_id=i.organization_id
+                WHERE p.archived_at IS NULL AND
                 (o.membership_id=m.id OR (i.issuer=m.issuer AND i.subject::text=m.subject
                  AND i.organization_id IS NOT DISTINCT FROM m.organization_id
                  AND (i.recipient IS NULL OR i.recipient=m.id))) ORDER BY i.expires_at

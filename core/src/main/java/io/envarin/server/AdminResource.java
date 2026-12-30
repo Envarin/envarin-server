@@ -134,6 +134,55 @@ public class AdminResource {
         db.event(actor,"cancel-join",invite);
     }
 
+    @PUT @Path("device-name") @Consumes(APPLICATION_JSON)
+    public void deviceName(Label input) throws SQLException {
+        var actor=db.actor(selected);
+        if (input==null) throw new BadRequestException();
+        db.update("UPDATE member_device SET display_name=? WHERE id=? AND membership_id=? AND revoked_at IS NULL",
+                name(input.name()),actor.device(),actor.membership());
+    }
+
+    // Only the owner's own members and contacts who have already accepted an
+    // invitation are searchable. Do not expose a cross-tenant user directory.
+    @GET @Path("contacts")
+    public Object contacts() throws SQLException {
+        var a=db.actor(selected);
+        return db.rows("""
+                SELECT DISTINCT m.display_name AS recipient_name,m.subject,m.organization_id,
+                    org.display_name AS organization_name,t.label AS organization_alias
+                FROM organization_owner own JOIN membership m ON
+                  (m.organization_id=own.organization_id OR EXISTS (
+                     SELECT FROM project p JOIN project_environment e ON e.project_id=p.id
+                     JOIN project_invite i ON i.environment_id=e.id
+                     WHERE p.organization_id=own.organization_id AND p.archived_at IS NULL
+                       AND i.recipient=m.id AND i.state<>'revoked' AND i.expires_at>clock_timestamp()))
+                LEFT JOIN organization org ON org.id=m.organization_id
+                LEFT JOIN contact_alias t ON t.owner_id=own.membership_id AND t.target_id=m.organization_id
+                WHERE own.membership_id=? AND m.issuer=? AND m.subject<>? AND m.suspended_at IS NULL
+                  AND m.expires_at>clock_timestamp() AND org.suspended_at IS NULL
+                ORDER BY recipient_name
+                """,a.membership(),token.getIssuer(),token.getSubject());
+    }
+
+    @PUT @Path("aliases/{invite}") @Consumes(APPLICATION_JSON)
+    public void alias(@PathParam("invite") UUID invite,Label input) throws SQLException {
+        var a=db.actor(selected);
+        if(input==null) throw new BadRequestException();
+        var org=db.one("""
+                SELECT i.organization_id FROM project_invite i JOIN project_environment e ON e.id=i.environment_id
+                JOIN project p ON p.id=e.project_id JOIN organization_owner o ON o.organization_id=p.organization_id
+                WHERE i.id=? AND o.membership_id=? AND p.archived_at IS NULL AND i.organization_id IS NOT NULL
+                """,invite,a.membership()).get("organization_id");
+        if ("".equals(input.name())) {
+            db.rows("DELETE FROM contact_alias WHERE owner_id=? AND target_id=? RETURNING target_id",a.membership(),org);
+        } else {
+            db.update("""
+                    INSERT INTO contact_alias(owner_id,target_id,label) VALUES (?,?,?)
+                    ON CONFLICT(owner_id,target_id) DO UPDATE SET label=excluded.label
+                    """,a.membership(),org,name(input.name()));
+        }
+    }
+
     @GET @Path("projects")
     public Object projects() throws SQLException {
         return db.rows("""

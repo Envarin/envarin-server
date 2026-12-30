@@ -156,3 +156,11 @@ The example uses [Keycloak realm import with environment placeholders](https://w
 The server sees public keys, signatures, test scope labels, relationship and service identifiers, timing, sizes and ciphertext. Operational events contain the selected route, actor, action and outcome. They cover processed grant decisions. Authentication failures and requests rejected before the resource method are outside that table. The project audit witness covers project administration events. Standalone delivery-slot events remain outside this stream.
 
 This is a loopback development deployment using HTTP, temporary credentials and a trusted controller. Delegated approval, hardware attestation, production TLS, backup expiry, continuous replication and independent security review remain open.
+
+## Managed distribution and contact labels
+
+Apply [V19](migrations/V19__distribution.sql) and use matching clients. Update the runtime role using the grants in [the lab launcher](examples/lab/run.py) for device labels, contact aliases, distribution event reads and the distribution recording function. The application role must not modify the distribution log directly. Start a new backup chain after migration. Keep older archives with the matching recovery tool and schema.
+
+Owner device clients manage encrypted environment rules at `/v1/sets/distribution/{env}`. The per-grant owner receipt at `/v1/sets/{set}/continuations/{grant}` is available only through the current holder and a live invitation. Managed writes submit both view and receipt to the existing share endpoint. Signed grant replacement, automatic delivery, pinning and partial-export checks are exercised by `python3 examples/lab/flutter_check.py ../envarin`.
+
+Display names and client IDs on the review queue are informational. They do not replace the target or change the signed snapshot. Contact search is scoped to an owner’s organization and accepted contacts. Owner-specific organization aliases and device labels are plaintext metadata. Configuration key names, set titles and approval lists remain encrypted.

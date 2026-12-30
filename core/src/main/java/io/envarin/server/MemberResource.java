@@ -158,7 +158,7 @@ public class MemberResource {
             var active = access.active(db, relationship);
             if (active == null) return reply(403, null);
             try (var query = db.prepareStatement("""
-                    SELECT id, fingerprint, revoked_at IS NOT NULL FROM member_device
+                    SELECT id, fingerprint, revoked_at IS NOT NULL, display_name FROM member_device
                     WHERE membership_id=? ORDER BY enrolled_at
                     """)) {
                 query.setObject(1, relationship);
@@ -167,7 +167,8 @@ public class MemberResource {
                     while (rows.next()) {
                         var id = rows.getObject(1,UUID.class);
                         devices.add(Map.of("id",id,"fingerprint",rows.getString(2),
-                                "revoked",rows.getBoolean(3),"current",active.equals(id)));
+                                "revoked",rows.getBoolean(3),"current",active.equals(id),
+                                "name",Objects.toString(rows.getString(4),"")));
                     }
                 }
                 return reply(200,devices);

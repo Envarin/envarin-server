@@ -182,7 +182,10 @@ Future<String> configurationTest(
   );
   await deny(member.run('apply $set 7 $proposed $code'));
   await owner.run('apply $set 7 $proposed $code');
-  await deny(member.run(read), 409);
+  await deny(
+    member.run(read),
+    403,
+  ); // Refreshed write-only grant still denies reads.
   await deny(owner.run('apply $set 8 $proposed $code'));
   await share(8, 'config.write,secret.read');
   final opened = await member.run('$read --reveal') as Json;
@@ -218,7 +221,12 @@ Future<String> configurationTest(
     value: 'updated',
   ))['proposal'];
   await owner.run('apply $set 8 $update $code');
-  await deny(member.run(read), 409);
+  final refreshed = await member.run(read) as Json;
+  check(
+    refreshed['revision'] == 9 &&
+        row(refreshed, 'LAB_QUEUE_HOST')['value'] == 'updated',
+    'Published proposal refreshes existing access',
+  );
   await share(9, 'config.read');
   await deny(
     owner.admin.api('PUT', 'sets/$set/grants/$invite', firstGrant),

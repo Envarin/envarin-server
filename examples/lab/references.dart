@@ -224,5 +224,9 @@ Future<void> referenceTest(
             'sampleSharedProposal',
     'Approved proposal refreshes downstream consumers',
   );
-  await deny(member.run('read-set $src $invite $code'), 409);
+  check(
+    applied['distribution']['refreshed'] >= 1,
+    'Source grant follows approved edits',
+  );
+  await deny(member.run('read-set $src $invite $code'), 403);
 }

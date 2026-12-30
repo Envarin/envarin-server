@@ -250,6 +250,10 @@ def run(client, interactive, workspace=False, lease=None, ui_origin=None, on_wor
                GRANT SELECT, INSERT ON config_set, config_revision, config_grant, config_proposal TO delivery_api;
                GRANT UPDATE(head,digest) ON config_set TO delivery_api;
                GRANT UPDATE(revoked_at) ON config_grant TO delivery_api;
+               GRANT UPDATE(display_name) ON member_device TO delivery_api;
+               GRANT SELECT, INSERT, UPDATE(label), DELETE ON contact_alias TO delivery_api;
+               GRANT SELECT ON distribution_event TO delivery_api;
+               GRANT EXECUTE ON FUNCTION distribution_record(uuid,int,uuid,text,jsonb) TO delivery_api;
                GRANT UPDATE(state) ON config_proposal TO delivery_api;
                GRANT SELECT, INSERT ON config_release, report_challenge, workload_report, config_export TO delivery_api;
                GRANT UPDATE(revoked_at) ON config_release TO delivery_api;

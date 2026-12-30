@@ -42,8 +42,18 @@ public class ReviewResource {
     public Response queue() throws Exception {
         owner();
         var rows=db.rows("""
-                SELECT category,target,mode,period_seconds,grace_seconds,status,stamp,snapshot::text
-                FROM review_queue WHERE environment_id=? ORDER BY category,target
+                SELECT q.category,q.target,q.mode,q.period_seconds,q.grace_seconds,q.status,q.stamp,q.snapshot::text,
+                    CASE q.category WHEN 'service' THEN q.snapshot->'bindings'->0->>'relationship'
+                    WHEN 'organization' THEN org.display_name ELSE person.display_name END AS display_name
+                FROM review_queue q
+                LEFT JOIN organization org ON q.category='organization' AND org.id::text=q.target
+                LEFT JOIN LATERAL (
+                    SELECT m.display_name FROM project_invite i JOIN membership m ON i.recipient=m.id
+                    WHERE q.category='user' AND i.environment_id=q.environment_id
+                      AND review_key(i.issuer,i.subject,i.organization_id::text)=q.target
+                    ORDER BY i.created_at DESC LIMIT 1
+                ) person ON true
+                WHERE q.environment_id=? ORDER BY q.category,q.target
                 """,env);
         // Preserve the exact bytes hashed by PostgreSQL for client-side verification.
         return reply(rows);

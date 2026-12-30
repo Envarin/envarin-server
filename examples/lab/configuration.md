@@ -37,7 +37,7 @@ At revision 4 you can branch into the [shared-set walkthrough](references.md) or
 | Owner | `pending SET` | Lists the proposal and its invitation |
 | Owner | `inspect SET PROPOSAL CODE` | Shows the target entry and environment. Add `--reveal` to inspect the proposed secret |
 | Owner | `apply SET 4 PROPOSAL CODE` | Creates revision 5 with an override for ENV |
-| Member | `read-set SET INVITE CODE` | Reports a conflict until the owner refreshes the grant |
+| Member | `read-set SET INVITE CODE` | Reads the updated variable projection after successful owner delivery |
 | Owner | `share SET 5 INVITE CODE config.read,secret.name` | Refreshes access and replaces write permission with name visibility |
 | Member | `read-set SET INVITE CODE --reveal` | Shows the host and token name. The token value remains absent |
 | Owner | `unshare SET INVITE` | Stops further access through this grant |
@@ -48,6 +48,6 @@ Give the member SET and ENTRY separately before the proposal. Each share replace
 
 Run `history SET` and compare `view SET ENV 4 --reveal` with `view SET ENV 5 --reveal`. The former still inherits the base. The latter uses the replacement. Use `view SET base --reveal` to check that the base stayed unchanged.
 
-Run `grants SET` after edits. Every change makes all older views of this set stale, including those for other environments. Refresh each intended grant explicitly. Old proposals cannot be applied after a grant changes. An active project invitation is also required, and its original deadline still applies.
+Run `grants SET` after edits. The matching owner CLI automatically replaces managed views within the configured rights after publication. New secret access requires review by default. Append `pinned` to a share for a fixed snapshot. An older pinned revision supports reads only. Raw API publications cannot create fresh views without the holder. A missed delivery or legacy grant may require explicit sharing. Old proposals cannot be applied after a grant changes. An active project invitation is also required, and its original deadline still applies.
 
 The experiment has a single owner device, a 256-entry limit and a 48 KiB serialized plaintext limit per packet. There is no recovery path for these sets. Access revocation cannot erase downloaded copies. Return to the [cleanup instructions](administration.md#remove-access) when finished.
