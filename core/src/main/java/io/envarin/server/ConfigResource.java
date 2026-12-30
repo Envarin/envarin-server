@@ -140,6 +140,131 @@ public class ConfigResource {
             throw new ClientErrorException(413);
     }
 
+    @GET @Path("recovery/{project}/inventory")
+    public Response recoveryInventory(@PathParam("project") UUID project) throws Exception {
+        var actor=db.actor(selected);
+        owner(actor,project);
+        lockGraph(project,actor.device());
+        var heads=db.rows("SELECT id,head,digest,holder FROM config_set WHERE project_id=? ORDER BY id FOR SHARE",project);
+        for (var row:heads) current(actor.device().equals(row.remove("holder")));
+        var versions=new TreeMap<String,Integer>();
+        for (var row:db.rows("SELECT id,owner_device FROM project_environment WHERE project_id=? ORDER BY id FOR SHARE",project)) {
+            current(actor.device().equals(row.get("owner_device")));
+            var env=(UUID)row.get("id");
+            versions.put(env.toString(),(int)latest(env).get("version"));
+        }
+        return reply(Map.of("heads",heads,"versions",versions));
+    }
+
+    // Both operations verify the same complete, signed snapshot. A preview is
+    // never a bearer permit. Restore rechecks under the transaction locks.
+    @POST @Path("recovery/{project}/{operation:check|restore}") @Consumes(APPLICATION_JSON)
+    public Response recover(@PathParam("project") UUID project, @PathParam("operation") String operation,
+                            byte[] input) throws Exception {
+        var actor=db.actor(selected);
+        var body=ConfigPacket.parse(input,512*1024);
+        var updates=body.path("updates");
+        var policies=body.path("policies");
+        allow(body.isObject() && body.size()==8 && updates.isObject() && policies.isObject()
+                && project.toString().equals(body.path("project").textValue())
+                && actor.membership().toString().equals(body.path("membership").textValue()));
+        var old=AdminDb.id(body.path("device").textValue());
+        var next=author(actor);
+        allow(!actor.device().equals(old) && next.fingerprint().equals(body.path("successor").textValue()));
+        owner(actor,project);
+        var prior=db.one("""
+                SELECT fingerprint,evidence::text AS evidence FROM member_device
+                WHERE id=? AND membership_id=? FOR UPDATE
+                """,old,actor.membership());
+        allow(prior.get("fingerprint").equals(body.path("previous").textValue()));
+        db.one("SELECT id FROM project WHERE id=? AND archived_at IS NULL FOR UPDATE",project);
+        lockGraph(project,old);
+        lockGraph(project,actor.device());
+        var sets=new ArrayList<SetInfo>();
+        var packets=new TreeMap<UUID,ConfigPacket>();
+        var digests=new TreeMap<String,String>();
+        for (var row:db.rows("SELECT id,holder,head,digest FROM config_set WHERE project_id=? ORDER BY id FOR UPDATE",project)) {
+            UUID id=(UUID)row.get("id");
+            current(old.equals(row.get("holder")) && updates.has(id.toString()));
+            var set=new SetInfo(id,project,old,(int)row.get("head"),(String)row.get("digest"));
+            var packet=prepare(set,next,JSON.writeValueAsBytes(updates.get(id.toString())),"recovery","all");
+            sets.add(set);
+            packets.put(id,packet);
+            digests.put(id.toString(),packet.digest());
+        }
+        current(!sets.isEmpty() && sets.size()==updates.size());
+        var environments=new ArrayList<UUID>();
+        var rules=new TreeMap<UUID,ConfigPacket>();
+        var versions=new TreeMap<String,String>();
+        for (var row:db.rows("SELECT id,owner_device FROM project_environment WHERE project_id=? ORDER BY id FOR UPDATE",project)) {
+            UUID env=(UUID)row.get("id");
+            environments.add(env);
+            current(old.equals(row.get("owner_device")) && policies.has(env.toString()));
+            int version=(int)latest(env).get("version");
+            var value=policies.get(env.toString());
+            current(value.isNull()==(version==0));
+            if (version==0) {
+                versions.put(env.toString(),"-");
+            } else {
+                var packet=ConfigPacket.verify(JSON.writeValueAsBytes(value),"distribution",4,next.signing());
+                current(packet.context().equals(List.of(project.toString(),env.toString(),next.fingerprint(),
+                        Integer.toString(Math.addExact(version,1)))));
+                versions.put(env.toString(),packet.digest());
+                rules.put(env,packet);
+            }
+        }
+        current(environments.size()==policies.size());
+        var signing=JSON.readTree((String)prior.get("evidence")).path("signing");
+        try {
+            MemberProof.verify(signing,body.path("signature"),JSON.writeValueAsBytes(List.of(
+                    "envarin.poc/succession-v1",actor.membership(),project,old,prior.get("fingerprint"),
+                    next.fingerprint(),digests,versions)));
+        } catch (IllegalArgumentException e) {
+            throw new ForbiddenException();
+        }
+        boolean retire=db.rows("""
+                SELECT id FROM config_set WHERE project_id<>? AND holder=?
+                UNION ALL SELECT id FROM project_environment WHERE project_id<>? AND owner_device=? LIMIT 1
+                """,project,old,project,old).isEmpty();
+        var summary=Map.of("project",project,"sets",sets.size(),"environments",environments.size(),"retireDevice",retire);
+        if ("check".equals(operation)) return reply(summary);
+
+        for (var env:environments) db.lockReview(env);
+        control.invalidate(project,old);
+        var candidates=new ArrayList<UUID>();
+        for (UUID env:environments) {
+            for (var row:db.rows("""
+                    SELECT i.id, i.state='active' AND i.expires_at>clock_timestamp() AND invite_allowed(i)
+                        AND EXISTS (SELECT FROM membership m JOIN member_device d ON d.membership_id=m.id
+                            WHERE m.id=i.recipient AND d.id=i.device AND d.revoked_at IS NULL
+                            AND m.suspended_at IS NULL AND m.expires_at>clock_timestamp()) AS eligible
+                    FROM project_invite i WHERE i.environment_id=? AND i.state<>'revoked' ORDER BY i.id FOR UPDATE
+                    """,env)) {
+                if (Boolean.TRUE.equals(row.get("eligible"))) candidates.add((UUID)row.get("id"));
+                db.retireRoute(actor,(UUID)row.get("id"));
+            }
+            db.rows("UPDATE agent_job SET retired_at=clock_timestamp() WHERE environment_id=? AND retired_at IS NULL RETURNING id",env);
+            for (var row:db.rows("UPDATE config_release SET revoked_at=clock_timestamp() WHERE environment_id=? AND revoked_at IS NULL RETURNING id",env))
+                db.event(actor,"release-withdrawn",(UUID)row.get("id"));
+            for (var row:db.rows("UPDATE schema_pipeline SET revoked_at=clock_timestamp() WHERE environment_id=? AND revoked_at IS NULL RETURNING id",env))
+                db.event(actor,"schema-revoked",(UUID)row.get("id"));
+            db.update("UPDATE project_environment SET owner_device=?,seed=NULL WHERE id=?",actor.device(),env);
+            var rule=rules.get(env);
+            if (rule!=null) record(env,Integer.parseInt(rule.context().get(3)),null,rule);
+        }
+        for (var row:db.rows("UPDATE audit_reader SET revoked_at=clock_timestamp() WHERE project_id=? AND revoked_at IS NULL RETURNING id",project))
+            db.event(actor,"witness-revoked",(UUID)row.get("id"));
+        for (var set:sets) {
+            db.update("UPDATE config_set SET holder=? WHERE id=? AND holder=?",actor.device(),set.id(),old);
+            append(set,packets.get(set.id()),actor);
+        }
+        checkCapacity(project,actor.device());
+        if (retire) db.rows("UPDATE member_device SET revoked_at=clock_timestamp() WHERE id=? AND revoked_at IS NULL RETURNING id",old);
+        var result=new TreeMap<String,Object>(summary);
+        result.put("previousRecipients",candidates);
+        return reply(result);
+    }
+
     @POST @Path("projects/{project}/{set}") @Consumes(APPLICATION_JSON)
     public Response create(@PathParam("project") UUID project,@PathParam("set") UUID id,byte[] input) throws Exception {
         var actor = db.actor(selected);
@@ -487,6 +612,7 @@ public class ConfigResource {
     public Response share(@PathParam("set") UUID id,@PathParam("invite") UUID invite,byte[] input) throws Exception {
         var actor = db.actor(selected);
         var set = owned(id,actor);
+        db.lockReview((UUID)db.one("SELECT environment_id FROM project_invite WHERE id=?",invite).get("environment_id"));
         var access = access(set,invite,actor,true);
         var request=ConfigPacket.parse(input,240000);
         boolean managed=request.has("receipt");

@@ -27,7 +27,7 @@ public class AdminResource {
     @org.eclipse.microprofile.config.inject.ConfigProperty(name="envarin.membership-days",defaultValue="30")
     int membershipDays;
 
-    public record ProjectInvite(String subject, UUID organization, Integer acceptHours, Integer accessDays) {
+    public record ProjectInvite(String subject, UUID organization, Integer acceptHours, Integer accessDays, UUID replaceSupplier) {
         boolean valid() {
             return (acceptHours==null && accessDays==null) ||
                 (acceptHours!=null && accessDays!=null && acceptHours>=1 && acceptHours<=720
@@ -261,9 +261,20 @@ public class AdminResource {
                 SELECT e.id FROM project_environment e JOIN project p ON e.project_id=p.id
                 JOIN organization_owner o USING(organization_id)
                 WHERE e.id=? AND o.membership_id=? AND e.owner_device=? AND e.seed IS NOT NULL
-                  AND p.archived_at IS NULL FOR SHARE OF p
+                  AND p.archived_at IS NULL FOR UPDATE OF e FOR SHARE OF p
                 """,env,actor.membership(),actor.device());
         if (input.organization()!=null) db.one("SELECT id FROM organization WHERE id=? AND suspended_at IS NULL",input.organization());
+        UUID retiring=input.replaceSupplier();
+        if (retiring!=null) {
+            if (input.organization()==null || retiring.equals(input.organization())) throw new BadRequestException();
+            db.lockReview(env);
+            var routes=db.rows("""
+                    SELECT id FROM project_invite WHERE environment_id=? AND organization_id=?
+                    AND state<>'revoked' ORDER BY id FOR UPDATE
+                    """,env,retiring);
+            if (routes.isEmpty()) throw new ClientErrorException(409);
+            for (var route:routes) db.retireRoute(actor,(UUID)route.get("id"));
+        }
         UUID invite=UUID.randomUUID();
         db.update("""
                 INSERT INTO project_invite(id,environment_id,issuer,subject,organization_id,expires_at,accept_until,access_days)

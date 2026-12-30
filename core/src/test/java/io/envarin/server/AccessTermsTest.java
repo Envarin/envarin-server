@@ -6,13 +6,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AccessTermsTest {
     @Test void deadlinesArePairedAndBounded() {
-        assertTrue(new AdminResource.ProjectInvite(null,null,null,null).valid());
-        assertTrue(new AdminResource.ProjectInvite(null,null,1,1).valid());
-        assertTrue(new AdminResource.ProjectInvite(null,null,720,3650).valid());
+        assertTrue(new AdminResource.ProjectInvite(null,null,null,null,null).valid());
+        assertTrue(new AdminResource.ProjectInvite(null,null,1,1,null).valid());
+        assertTrue(new AdminResource.ProjectInvite(null,null,720,3650,null).valid());
         for (Integer h:new Integer[]{null,0,721})
-            assertFalse(new AdminResource.ProjectInvite(null,null,h,30).valid());
+            assertFalse(new AdminResource.ProjectInvite(null,null,h,30,null).valid());
         for (Integer d:new Integer[]{null,0,3651})
-            assertFalse(new AdminResource.ProjectInvite(null,null,24,d).valid());
+            assertFalse(new AdminResource.ProjectInvite(null,null,24,d,null).valid());
     }
 
     @Test void comparisonRequiresNamesButNeverImpliesExport() {

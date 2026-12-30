@@ -91,6 +91,24 @@ Run `python3 -B examples/lab/invitation_lifetimes.py` from the server checkout f
 
 The [recovery guide](recovery/README.md) covers encrypted PostgreSQL backups, incremental recovery checkpoints, independent rollback detection and an isolated restore drill. The [managed workflow](recovery/managed.md) adds threshold approvals, scheduled captures, periodic exercises and authorized expiration of closed backup chains. [Backup key rotation](recovery/managed.md#rotate-backup-keys) covers custodian changes, compromised devices and verified suite migration. The full lab exercises both recovery paths with synthetic data.
 
+### Owner device replacement
+
+The matching Flutter client can prepare a customer-held project recovery kit. Use a disposable project and the same active owner membership. The V23 lab grants the API role these additional column privileges. Apply the same permissions to an existing lab role before using the feature.
+
+```sql
+GRANT UPDATE(holder) ON config_set TO delivery_api;
+GRANT UPDATE(owner_device) ON project_environment TO delivery_api;
+GRANT UPDATE(retired_at) ON agent_job TO delivery_api;
+```
+
+- `GET /v1/sets/recovery/{project}/inventory` lets the existing owner device compare an offline kit against head digests and distribution versions. Mixed holders fail closed.
+- The replacement enrolls using normal relationship and device proofs. `POST /v1/sets/recovery/{project}/check` and `POST /v1/sets/recovery/{project}/restore` take only the signed transfer containing sealed revisions, sealed policies and routing metadata. Keep vaults, archives, parts and passwords local. Both operations require the original membership. The prior holder signs the exact successor, both device fingerprints, project, ordered set digests and policy digests. The server verifies both signatures from each signing device, checks full coverage, version, suite and parent links and repeats the checks inside the restore transaction. The original device may already be revoked.
+- On restore, old grants and invitations close, pending owner changes become stale, provisioning seeds reset and automation and witness access retire. Each new revision and route revocation uses the existing audit stream. The response names prior eligible invitation IDs for manual reauthorization only. Old versions, exceptional access and per-invitation overrides never confer access on new routes. A previous device holding other projects needs separate revocation.
+- A transfer is a privileged recovery operation. The client checks that recovered documents match the originals after clearing Agent bindings. The server sees ciphertext and cannot independently prove plaintext equality or enforce offline custodian separation. Recovery uses the signed device handoff independently of ordinary change approvals. This is a snapshot experiment for test data and requires a fresh kit after changes.
+- For a provider change alone, send `replaceSupplier` with an outgoing organization UUID on the existing environment invitation request. The transaction retires all of that supplier's routes in the environment and invites the new organization recipient. It preserves independent direct access. Service identities and external credentials need separate review and rotation.
+
+Run `python3 examples/lab/flutter_check.py ../envarin` after building both projects to exercise replacement, stale and incomplete transfers, recovery after prior device revocation, replay rejection and explicit access reissue with local fixtures.
+
 ## Configuration sets
 
 Follow the [configuration walkthrough](examples/lab/configuration.md) after provisioning a device. The [sets API](core/src/main/java/io/envarin/server/ConfigResource.java) checks the selected relationship and active device for each request. The [packet verifier](core/src/main/java/io/envarin/server/ConfigPacket.java) checks both signatures before storing data. [Flyway V4](migrations/V4__configuration_sets.sql) adds encrypted revisions, scoped grants and proposed replacements. The lab runtime role can append revisions and update the set head, grant revocation and proposal status.

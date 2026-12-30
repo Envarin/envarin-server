@@ -244,12 +244,12 @@ def run(client, interactive, workspace=False, lease=None, ui_origin=None, on_wor
                GRANT SELECT, INSERT ON organization_owner, organization_invite, project,
                    project_environment, project_invite TO delivery_api;
                GRANT UPDATE(archived_at) ON project TO delivery_api;
-               GRANT UPDATE(seed) ON project_environment TO delivery_api;
+               GRANT UPDATE(seed,owner_device) ON project_environment TO delivery_api;
                GRANT UPDATE(accepted_by,revoked_at) ON organization_invite TO delivery_api;
                GRANT UPDATE(recipient,device,state,verification,approval,provision,acknowledgment)
                    ON project_invite TO delivery_api;
                GRANT SELECT, INSERT ON config_set, config_revision, config_grant, config_proposal TO delivery_api;
-               GRANT UPDATE(head,digest) ON config_set TO delivery_api;
+               GRANT UPDATE(head,digest,holder) ON config_set TO delivery_api;
                GRANT UPDATE(revoked_at) ON config_grant TO delivery_api;
                GRANT UPDATE(display_name) ON member_device TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(label), DELETE ON contact_alias TO delivery_api;
@@ -263,7 +263,7 @@ def run(client, interactive, workspace=False, lease=None, ui_origin=None, on_wor
                GRANT UPDATE(revoked_at) ON schema_pipeline TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(revision,issued,report,request) ON rotation_exchange TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(revision,issued,packet) ON agent_heartbeat TO delivery_api;
-               GRANT SELECT, INSERT, UPDATE(result,checked_at) ON agent_job TO delivery_api;
+               GRANT SELECT, INSERT, UPDATE(result,checked_at,retired_at) ON agent_job TO delivery_api;
                GRANT SELECT, INSERT ON change_policy, change_reviewer, config_change, change_vote TO delivery_api;
                GRANT UPDATE(state) ON config_change TO delivery_api;
                GRANT UPDATE(removed_at) ON change_reviewer TO delivery_api;""")

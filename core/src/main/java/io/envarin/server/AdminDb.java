@@ -55,6 +55,20 @@ class AdminDb {
                 actor==null?null:actor.device(),action,resource);
     }
 
+    // Take the V12 review_guard lock before locking invitations or grants.
+    // The automatic suspension sweep uses this order too.
+    void lockReview(UUID env) throws SQLException {
+        one("SELECT pg_advisory_xact_lock(hashtextextended(?,12)) AS locked",env.toString());
+    }
+
+    // Retire the entire route, including pending invitations and reviewer mandates.
+    void retireRoute(Actor actor, UUID invite) throws SQLException {
+        update("UPDATE project_invite SET state='revoked',provision=NULL WHERE id=? AND state<>'revoked'",invite);
+        rows("UPDATE config_grant SET revoked_at=clock_timestamp() WHERE invitation=? AND revoked_at IS NULL RETURNING set_id",invite);
+        rows("UPDATE change_reviewer SET removed_at=clock_timestamp() WHERE invitation=? AND removed_at IS NULL RETURNING id",invite);
+        event(actor,"revoke",invite);
+    }
+
     void update(String sql, Object... args) throws SQLException {
         try (var connection = database.getConnection(); var stmt = connection.prepareStatement(sql)) {
             for (int i=0;i<args.length;i++) stmt.setObject(i+1,args[i]);
