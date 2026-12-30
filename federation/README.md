@@ -52,13 +52,14 @@ See the matching client's `integrations/protection/README.md` for trust boundari
 
 ## Attested deployments
 
-Upgrade the client, witness, recovery tools and server together. Apply [V14](../migrations/V14__workload_trust.sql), [V15](../migrations/V15__continuous_trust.sql), [V16](../migrations/V16__measurement_updates.sql), [V17](../migrations/V17__fleet_trust.sql) and [V18](../migrations/V18__wave_governance.sql), then start a [new backup chain](../recovery/README.md). Extend the existing application role as in the disposable lab.
+Upgrade the client, witness, recovery tools and server together. Apply migrations in order through [V22](../migrations/V22__verification_monitor.sql) before granting the permissions below. Apply [V14](../migrations/V14__workload_trust.sql), [V15](../migrations/V15__continuous_trust.sql), [V16](../migrations/V16__measurement_updates.sql), [V17](../migrations/V17__fleet_trust.sql) and [V18](../migrations/V18__wave_governance.sql), then start a [new backup chain](../recovery/README.md). Extend the existing application role as in the disposable lab.
 
 ```sql
 GRANT SELECT ON fleet_event, fleet_current, fleet_members TO delivery_api;
 GRANT EXECUTE ON FUNCTION fleet_tick(uuid), fleet_step(uuid,uuid,jsonb), fleet_record(uuid,uuid,uuid,text,int,text,jsonb) TO delivery_api;
 GRANT SELECT ON workload_trust, trust_current TO delivery_api;
 GRANT SELECT, INSERT, UPDATE(observed_at) ON trust_seen TO delivery_api;
+GRANT SELECT, INSERT, UPDATE(events,health) ON trust_monitor TO delivery_api;
 GRANT EXECUTE ON FUNCTION trust_sweep() TO delivery_api;
 GRANT EXECUTE ON FUNCTION trust_append(jsonb,text) TO delivery_api;
 GRANT SELECT, INSERT, UPDATE(ticket_hash), DELETE ON quote_challenge TO delivery_api;
@@ -131,10 +132,12 @@ The lab prepares a disposable SoftHSM token, creates an operator profile with th
 
 The owner-only `GET /v1/releases/sets/{set}/trust/{env}/inventory` endpoint requires ownership of the set and environment. It returns the signed public baseline for each target, its latest state ID, audit ordinal and server timestamps in epoch seconds. A suspension or promotion can have a different ID from the last signed policy. No configuration values, raw quotes or tickets are returned. The existing CLI list and enrollment routes remain unchanged.
 
+V22 retains up to 24 operational events and the most recent signed certificate report per proof policy. Inventory merges recent outcomes with policy transitions and returns up to 24 events per target. Event times use Unix seconds. A verifier denial and an unavailable verifier can both produce a missing verdict. Requests that never reach the proof handler are invisible. Only successful proofs advance the silence deadline. The monitor table is transient. Use the project audit stream for durable policy decisions.
+
 Build the current protection simulator image using the client checkout's `integrations/protection/README.md`. Use the same disposable lab and SoftHSM prerequisites as above, plus the verifier dependencies from that checkout.
 
 ```sh
 python3 examples/lab/flutter_check.py ../envarin --workload-identity --protected-device --attested-device
 ```
 
-The check uses an isolated software TPM, a silent spare target and a live leased workload. It exercises automatic suspension, lease cleanup, refusal of stale decisions and reused keys, key replacement on the same target, reissue and a fresh successful proof. It does not depend on host TPM devices or a cloud account.
+The check uses an isolated software TPM, a silent spare target and a live leased workload. It exercises automatic suspension, lease cleanup, refusal of stale decisions and reused keys, key replacement on the same target, reissue and a fresh successful proof. It starts a customer verifier with Flutter profiles and local test paths, checks the signed TLS, endorsement and CRL snapshot and verifies denial after installing a stale CRL. It does not depend on host TPM devices or a cloud account.

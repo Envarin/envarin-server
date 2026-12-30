@@ -69,8 +69,15 @@ def prepare(lease, client, home, issuer, api):
         g.v.write(artifact(f"permit{n}.invalid"), g.compact(permit))
     lease.fleet_permit = fleet_permit
 
-    def install():
-        data = dict(packet=g.load(artifact("signed")), governance=dict(
+    def cert_pins():
+        return json.loads(sp.check_output([*cmd[:-1],"-c",
+            "import json,test_service;from pathlib import Path;"
+            "s,c=test_service.credentials(Path('/tmp'));"
+            "print(json.dumps(dict(server=c['peer_sha256'],client=s['peer_sha256'])))"],
+            stdin=sp.DEVNULL,timeout=20))
+    lease.cert_pins=cert_pins
+    def install(config=None):
+        data = config or dict(packet=g.load(artifact("signed")), governance=dict(
             governance=g.load(artifact("policy")),authorization=g.load(artifact("permit0"))))
         sp.run([*cmd[:-1],"-c","import json,sys,test_service;from pathlib import Path;"
                 "test_service.install(Path('/tmp'),**json.load(sys.stdin))"],
@@ -78,6 +85,9 @@ def prepare(lease, client, home, issuer, api):
         sp.run([cmd[0],"exec","-d",container,"python","-B","attestation_service.py",
                 "serve","/tmp/server.json"],check=True,timeout=10)
     lease.install_ci=install
+    def stale_crl():
+        sp.run([cmd[0],"exec",container,"cp","/tmp/stale","/tmp/crls"],check=True,timeout=10)
+    lease.stale_crl=stale_crl
     def advance():
         lease.drift()
         sp.run([*cmd[:-1],"-c","import test_service; test_service.advance()"],

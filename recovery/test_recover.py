@@ -19,6 +19,7 @@ def row(**fields):
 class Recovery(unittest.TestCase):
     def test_agent_check_ins_are_never_carried_across_a_restore(self):
         def capture(query):
+            self.assertNotIn("trust_monitor", query)
             self.assertNotIn("agent_heartbeat", query)
             self.assertNotIn("rotation_exchange", query)
             return json.dumps(dict(empty(), schema=recover.TABLES + recover.TRANSIENT, streams=[]))
@@ -29,6 +30,8 @@ class Recovery(unittest.TestCase):
         self.assertIn("agent_job", state)
         queries = []
         recover.restore(queries.append, state, streams)
+        self.assertIn("EXISTS (SELECT FROM trust_monitor)", queries[0])
+        self.assertNotIn("INSERT INTO trust_monitor", queries[0])
         self.assertIn("EXISTS (SELECT FROM agent_heartbeat)", queries[0])
         self.assertIn("EXISTS (SELECT FROM rotation_exchange)", queries[0])
         self.assertNotIn("INSERT INTO agent_heartbeat", queries[0])

@@ -230,6 +230,7 @@ def run(client, interactive, workspace=False, lease=None, ui_origin=None, on_wor
                GRANT EXECUTE ON FUNCTION fleet_tick(uuid), fleet_step(uuid,uuid,jsonb),fleet_record(uuid,uuid,uuid,text,int,text,jsonb) TO delivery_api;
                GRANT EXECUTE ON FUNCTION trust_sweep() TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(observed_at) ON trust_seen TO delivery_api;
+               GRANT SELECT, INSERT, UPDATE(events,health) ON trust_monitor TO delivery_api;
                GRANT EXECUTE ON FUNCTION trust_append(jsonb,text) TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(ticket_hash), DELETE ON quote_challenge TO delivery_api;
                GRANT EXECUTE ON FUNCTION rotation_append(jsonb,text) TO delivery_api;

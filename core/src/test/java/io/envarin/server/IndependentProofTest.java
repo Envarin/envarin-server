@@ -47,4 +47,33 @@ class IndependentProofTest {
         fields.add("-");
         assertFalse(IndependentProof.verify(fields,evidence,"grant","quote"));
     }
+
+    @Test
+    void healthRequiresThePinnedSignerAndCurrentVerdict() throws Exception {
+        var json = WorkloadTrust.JSON;
+        var key = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var encoder = Base64.getEncoder();
+        var policy = json.createArrayNode();
+        for (int i=0;i<14;i++) policy.add("a".repeat(64));
+        policy.add(encoder.encodeToString(key.getPublic().getEncoded()));
+        var verdict = new byte[64];
+        var evidence = json.createObjectNode().put("verdict",encoder.encodeToString(verdict));
+        var report = evidence.putObject("health");
+        var fields = report.putArray("fields").add("envarin.poc/verifier-health-v1").add("policy")
+            .add(java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(verdict)))
+            .add("1800000000").add(policy.get(10));
+        for (int i=0;i<3;i++) fields.add("b".repeat(64)).add("1800000100");
+        fields.add("1800000050");
+        var signer = Signature.getInstance("Ed25519");
+        signer.initSign(key.getPrivate());
+        signer.update(json.writeValueAsBytes(fields));
+        report.put("signature",encoder.encodeToString(signer.sign()));
+        assertTrue(IndependentProof.health(policy,evidence,"policy",1800000000));
+        assertFalse(IndependentProof.health(policy,evidence,"other",1800000000));
+        assertFalse(IndependentProof.health(policy,evidence,"policy",1800000999));
+        verdict[0]=1;
+        assertFalse(IndependentProof.health(policy,evidence.deepCopy().put("verdict",encoder.encodeToString(verdict)),"policy",1800000000));
+        fields.set(11,json.getNodeFactory().textNode("1800000800"));
+        assertFalse(IndependentProof.health(policy,evidence,"policy",1800000000));
+    }
 }

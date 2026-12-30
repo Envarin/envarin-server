@@ -71,7 +71,8 @@ class WorkloadTrust {
                    floor(extract(epoch FROM t.deadline))::bigint AS deadline,
                    floor(extract(epoch FROM s.observed_at))::bigint AS seen,
                    floor(extract(epoch FROM statement_timestamp()))::bigint AS checked,
-                   a.fields::text AS fields,a.proof::text AS proof
+                   a.fields::text AS fields,a.proof::text AS proof,
+                   m.health::text AS health, history.items::text AS history
             FROM trust_current t
             LEFT JOIN LATERAL (
                 SELECT h.evidence->'fields' AS fields,h.evidence->'proof' AS proof
@@ -83,11 +84,28 @@ class WorkloadTrust {
             ) a ON true
             LEFT JOIN trust_seen s ON s.policy=CASE WHEN t.state='suspended'
                 THEN (t.evidence->'fields'->>4)::uuid ELSE t.id END
+            LEFT JOIN trust_monitor m ON m.policy=s.policy
+            LEFT JOIN LATERAL (
+                SELECT jsonb_agg(jsonb_build_object('at',us/1000000,'result',result,'policy',id)
+                                 ORDER BY us DESC,ordinal DESC,position) AS items
+                FROM (
+                    SELECT h.id,h.ordinal,h.recorded_us AS us,0 AS position,
+                           coalesce(h.evidence->>'reason',CASE WHEN h.evidence->'fields'->>4='initial'
+                               THEN 'enrolled' ELSE 'replaced' END) AS result
+                    FROM workload_trust h WHERE h.environment_id=t.environment_id AND h.target_id=t.target_id
+                    UNION ALL
+                    SELECT h.id,h.ordinal,(e.item->>0)::bigint,e.n,e.item->>1
+                    FROM workload_trust h JOIN trust_monitor r ON r.policy=h.id
+                    CROSS JOIN LATERAL jsonb_array_elements(r.events) WITH ORDINALITY AS e(item,n)
+                    WHERE h.environment_id=t.environment_id AND h.target_id=t.target_id
+                    ORDER BY us DESC,ordinal DESC,position LIMIT 24
+                ) recent
+            ) history ON true
             WHERE t.environment_id=? ORDER BY t.target_id
             """,env);
         for (var row : rows) {
-            for (String key : List.of("fields","proof"))
-                row.put(key,JSON.readTree((String)row.get(key)));
+            for (String key : List.of("fields","proof","history","health"))
+                if (row.get(key)!=null) row.put(key,JSON.readTree((String)row.get(key)));
         }
         return rows;
     }
@@ -224,7 +242,18 @@ class WorkloadTrust {
             VALUES(?,?,?,?,?,clock_timestamp()+?*interval '1 second')
             """,nonce,AdminDb.id(f.get(3).asText()),id,operation,session(release),f.get(11).asInt());
         return Map.of("nonce",nonce,"pcrs",f.get(9).asText(),"receipt",release.get("receipt"),
-                "independent",IndependentProof.required(f));
+                "independent",IndependentProof.required(f),"health",IndependentProof.required(f));
+    }
+
+    private void observe(UUID policy, String result, JsonNode health) throws Exception {
+        db.update("""
+            INSERT INTO trust_monitor(policy,events,health)
+            VALUES (?,jsonb_build_array(jsonb_build_array(
+                floor(extract(epoch FROM clock_timestamp())*1000000)::bigint,?::text)),?::jsonb)
+            ON CONFLICT(policy) DO UPDATE SET
+                events=(excluded.events || trust_monitor.events) - 24,
+                health=coalesce(excluded.health,trust_monitor.health)
+            """,policy,result,health==null ? null : health.toString());
     }
 
     Response finish(UUID id, Map<String,Object> release, byte[] raw) throws Exception {
@@ -232,7 +261,7 @@ class WorkloadTrust {
         allow(f!=null);
         var doc = ConfigPacket.parse(raw,16384);
         String nonce = doc.path("nonce").asText("");
-        allow(nonce.matches("[0-9a-f]{64}") && doc.isObject() && doc.size()<=6);
+        allow(nonce.matches("[0-9a-f]{64}") && doc.isObject() && doc.size()<=(doc.has("health") ? 7 : 6));
         var policy = AdminDb.id(f.get(3).asText());
         db.one("""
             SELECT nonce FROM quote_challenge WHERE nonce=? AND policy=? AND release_id=? AND session_hash=?
@@ -253,15 +282,24 @@ class WorkloadTrust {
             ArrayNode effective = f.deepCopy();
             effective.set(10,JSON.getNodeFactory().textNode(measured));
             verified = !matches || IndependentProof.verify(effective,doc,(String)release.get("receipt"),MemberProof.digest(quote));
+            if (matches && verified && doc.has("health")) {
+                String baseline = f.get(3).asText();
+                var current = db.one("SELECT evidence->>'reason' AS reason FROM workload_trust WHERE id=?",policy);
+                if ("promote".equals(current.get("reason"))) baseline = f.get(4).asText();
+                verified = IndependentProof.health(effective,doc,baseline,Instant.now().getEpochSecond());
+            }
         } catch (GeneralSecurityException | RuntimeException e) {
+            observe(policy,"invalid",null);
             db.update("DELETE FROM quote_challenge WHERE nonce=?",nonce);
             return Response.status(403).build();
         }
         if (!verified) {
+            observe(policy,"unconfirmed",null);
             db.update("DELETE FROM quote_challenge WHERE nonce=?",nonce);
             return Response.status(403).build();
         }
         if (!matches) {
+            ((ObjectNode)doc).remove("health");
             db.update("DELETE FROM quote_challenge WHERE nonce=? AND expires_at>clock_timestamp()",nonce);
             var event = JSON.createObjectNode().put("actor",f.get(7).asText()).put("release",id.toString());
             var fields = event.putArray("fields");
@@ -296,6 +334,8 @@ class WorkloadTrust {
                 AND (deadline IS NULL OR deadline>clock_timestamp())
             ON CONFLICT(policy) DO UPDATE SET observed_at=clock_timestamp()
             """,policy);
+        observe(policy,doc.has("health") ? "monitored" : IndependentProof.required(f) ? "independent" : "local",
+                doc.get("health"));
         var ticket = random();
         db.update("UPDATE quote_challenge SET ticket_hash=? WHERE nonce=? AND expires_at>clock_timestamp()",
                 hash(ticket),nonce);

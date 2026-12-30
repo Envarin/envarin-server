@@ -169,7 +169,7 @@ def lease_checks(peer, line, issuer, api, binary, tmp):
         trust_lab.prepare(lab, client, tmp, issuer, api)
         t = lab.settings["trust"]
         metadata["trust"] = {k:t[k] for k in ("keys","reserve","old","new")}
-        runtime.update(ENVARIN_QUOTE_HELPER=t["helper"], ENVARIN_AK="0x81000011", ENVARIN_PCRS="7")
+        runtime.update(ENVARIN_QUOTE_HELPER=t["helper"], ENVARIN_AK="0x81000012", ENVARIN_PCRS="7")
     print(json.dumps(metadata), file=peer.stdin, flush=True)
     release = json.loads(line())
     def launch(action, *args):
@@ -226,17 +226,26 @@ def lease_checks(peer, line, issuer, api, binary, tmp):
         path.write_bytes(plan["files"]["worker.json"].encode())
         script.write_text(plan["files"][script.name])
         runtime.update(ENVARIN_DEVICE_PROFILE=str(path), ENVARIN_DEVICE_PROFILE_SHA256=plan["digest"],
-                       ENVARIN_AK="0x81000012")
+                       ENVARIN_AK="0x81000011", ENVARIN_VERIFIER_HELPER=t["verifier"])
         pin = provision()
         contact = json.loads((directory/"device.public").read_bytes())
-        print(json.dumps(dict(pin=pin,contact=contact)),file=peer.stdin,flush=True)
+        print(json.dumps(dict(pin=pin,contact=contact,verifier=lab.bind_ci(pin),pins=lab.cert_pins())),file=peer.stdin,flush=True)
         recovered = json.loads(line())
+        lab.install_ci(recovered.pop("config"))
         if launch("fetch").returncode == 0:
             raise RuntimeError("Replacement accepted retired release")
         release = recovered
-        if launch("fetch").returncode != 0:
-            raise RuntimeError("Recovery failed")
+        for _ in range(5):
+            if launch("fetch").returncode == 0:
+                break
+            time.sleep(.5)
+        else:
+            raise RuntimeError("Recovery with customer verifier failed")
+        lab.stale_crl()
+        if launch("fetch").returncode == 0:
+            raise RuntimeError("Stale manufacturer CRL accepted")
         print("RECOVERED",file=peer.stdin,flush=True)
+        print("PASS  Independent mTLS verification, certificate report and stale CRL denial")
         print("PASS  Flutter TPM quotes, silence and drift suspension, pinned replacement and reissue")
     if line()!="LEASE_OK":
         raise RuntimeError("Invalid signed lease report")

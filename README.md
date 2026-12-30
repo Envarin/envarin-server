@@ -117,6 +117,16 @@ GRANT SELECT, INSERT, UPDATE(revision,issued,report,request) ON rotation_exchang
 
 Deploy matching clients and Agent binaries. An active Agent can post a signed check-in for its own current job. Only the set owner can read health for the selected environment. Validation evidence remains separate from liveness. The [rotation exchange](examples/lab/rotation.md#connected-rotation-controls) holds the latest encrypted report and one pending owner request per assignment. Both tables are transient and excluded from [backups](recovery/README.md).
 
+## Independent verifier monitoring
+
+Apply [V22](migrations/V22__verification_monitor.sql) after V21 before deploying the updated attestation API. Give the application role access to the bounded telemetry table.
+
+```sql
+GRANT SELECT, INSERT, UPDATE(events,health) ON trust_monitor TO delivery_api;
+```
+
+Use matching recovery tools and Flutter, CLI, verifier and relay builds. See the [attested Flutter lab](federation/README.md#attested-flutter-recovery-check) for an isolated end-to-end check.
+
 ## CI/CD schema submissions
 
 Follow the [pipeline walkthrough](examples/lab/pipeline.md) for a dedicated Keycloak service account, encrypted build submissions, compatibility checks, owner approval and deployment readiness. The lab includes a separate lab-schema service identity.
