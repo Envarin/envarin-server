@@ -1,5 +1,7 @@
 """Integration with both PKCE clients and a disposable Quarkus workspace."""
 import os
+import json
+import secrets
 from pathlib import Path
 import select
 import subprocess as sp
@@ -11,6 +13,42 @@ import membership
 import run
 
 ORIGIN = "http://127.0.0.1:8148"
+
+
+def agent_checks(peer, line, issuer, api, passwords):
+    # The Flutter owner only receives the workload public key. Keep all
+    # credentials and the actual Agent on this side of the process boundary.
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = client / "target/release/envarin-device"
+        worker = Path(tmp) / "agent"
+        directory = Path(tmp) / "vault"
+        unlock = secrets.token_urlsafe(24)
+        membership.vault(binary, directory, secrets.token_urlsafe(24), unlock)
+        request_data = {"op":"config","operation":{"type":"deploy","request":{"action":"key"}}}
+        key = sp.run([binary, "vault", "member", "project", directory, "laptop"],
+                     input=unlock+"\n"+json.dumps(request_data)+"\n", text=True, capture_output=True, check=True)
+        print(json.dumps(json.loads(key.stdout)["ok"]), file=peer.stdin, flush=True)
+        sp.run(["dart","compile","exe","apps/agent/bin/envarin_agent.dart","-o",worker],cwd=client,check=True)
+        scope = json.loads(line())
+        args = [directory, "laptop", issuer, api, "lab-agent", scope["set"], scope["environment"],
+                scope["binding"], scope["owner"], "redistribute"]
+        for verb in ["init", "once", "withdrawn"]:
+            init = verb == "init"
+            if verb == "withdrawn" and line()!="REVOKED":
+                raise RuntimeError("Missing Flutter withdrawal")
+            operation = [worker, "init" if init else "once", *args]
+            if init:
+                operation.extend([str(scope["revision"]),scope["anchor"],"0","0"])
+            result = sp.run(operation,env={**os.environ,"ENVARIN_POC_DEVICE":str(binary)},
+                            input=unlock+"\n"+("" if init else passwords["LAB_AGENT_SECRET"]+"\n"),
+                            text=True,capture_output=True,timeout=40)
+            if result.returncode != (1 if verb=="withdrawn" else 0):
+                raise RuntimeError(f"Unexpected Agent outcome for {verb}")
+            if verb=="once":
+                if json.loads(result.stdout)["refreshed"]!=1:
+                    raise RuntimeError("Missing grant delivery")
+                print("DELIVERED",file=peer.stdin,flush=True)
+        print("STOPPED",file=peer.stdin,flush=True)
 
 
 def test(issuer, api, passwords):
@@ -42,9 +80,12 @@ def test(issuer, api, passwords):
             print(fragment, file=peer.stdin, flush=True)
             for role in ("partner", "member"):
                 membership.authorize(issuer, line(), passwords[f"LAB_{role.upper()}_PASSWORD"], f"lab-{role}")
+            if line()!="AGENT":
+                raise RuntimeError("Missing Flutter enrollment request")
+            agent_checks(peer,line,issuer,api,passwords)
             if line() != "PASS" or peer.wait(timeout=15):
                 raise RuntimeError("Client integration failed")
-            print("PASS  Flutter PKCE, enrollment, encrypted revisions, independent verification, sharing and revocation")
+            print("PASS  Flutter PKCE, enrollment, encrypted revisions, independent verification, delegation, signed health and revocation")
         finally:
             if peer.poll() is None:
                 peer.kill()
@@ -52,6 +93,8 @@ def test(issuer, api, passwords):
 
 if __name__ == "__main__":
     client = Path(sys.argv[1]).resolve()
+    sp.run(["cargo","build","--locked","--release","--bin","envarin-device","-p","envarin-core"],cwd=client,check=True)
+    sp.run(["dart","pub","get","--enforce-lockfile"],cwd=client / "apps/agent",check=True)
     with tempfile.TemporaryDirectory() as tmp:
         run.SECRETS["LAB_REALM_FILE"] = run.ui_realm(tmp, ORIGIN)
         run.run(client, False, workspace=True, ui_origin=ORIGIN, on_workspace=test)

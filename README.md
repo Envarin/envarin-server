@@ -106,7 +106,15 @@ Follow the [witness walkthrough](examples/lab/audit.md) to grant a separate obse
 
 Follow the [Agent walkthrough](examples/lab/agent.md) to check approval signatures and local checkpoints, validate published configurations, preview incoming contracts and refresh one CI authorization with a scoped Keycloak service account.
 
-The [redistribution mode](examples/lab/agent.md#unattended-redistribution) renews explicitly delegated shares using a separate customer-operated Agent. It uses the V19 schema, the existing Agent workload scope and signed policy-bound mandates.
+The [redistribution mode](examples/lab/agent.md#unattended-redistribution) renews explicitly delegated shares using a separate customer-operated Agent. It uses the existing Agent workload scope and signed policy-bound mandates.
+
+For the connected Flutter **Agents** page, apply [V20](migrations/V20__agent_heartbeat.sql) after V19 and update the API role as in the lab.
+
+```sql
+GRANT SELECT, INSERT, UPDATE(revision,issued,packet) ON agent_heartbeat TO delivery_api;
+```
+
+Deploy matching clients and Agent binaries. An active Agent can post a signed check-in for its own current job. Only the set owner can read health for the selected environment. Validation evidence remains separate from liveness. The new table stores one transient observation per binding and is excluded from [backups](recovery/README.md).
 
 ## CI/CD schema submissions
 

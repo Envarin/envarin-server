@@ -128,6 +128,14 @@ Future<void> agentTest(
   await owner.run('publish-change $set $id');
   await owner.run('policy $env immediate $set');
   final reports = 'agent-status $set $env';
+  final healthPath = 'agents/sets/$set/environments/$env/health';
+  Future<Json> health() async =>
+      (await owner.admin.api('GET', healthPath))['jobs'][binding] as Json;
+  await deny(member.admin.api('GET', healthPath));
+  check(
+    (await health())['heartbeat'] == null,
+    'Unseen binding has no heartbeat',
+  );
   check(
     (await owner.run('agents $set'))['agents'].single['id'] == binding,
     'Agent registered',
@@ -234,6 +242,10 @@ Future<void> agentTest(
     deliver(original),
     0,
   ); // Server hid a previously acknowledged result.
+  check(
+    (await health())['heartbeat']['context'][4] == binding,
+    'Heartbeat after CI refresh',
+  );
   final checkpoint = File('${dir.path}/agent-laptop-$binding.json');
   final saved = await checkpoint.readAsString();
   final corrupt = jsonDecode(saved);
@@ -428,6 +440,10 @@ Future<void> agentTest(
     'override $set 14 $entry $env'.split(' '),
     (p) => p == 'New value: ' ? 'samplePipelineChanged' : owner.local['unlock'],
   );
+  check(
+    (await health())['heartbeat'] == null,
+    'New revision needs a fresh heartbeat',
+  );
   await deny(member.run(read), 409);
   check((await run(0, mode: mode))['refreshed'] == 1, 'Unattended delivery');
   check(
@@ -436,6 +452,10 @@ Future<void> agentTest(
     'Recipient verifies Agent view',
   );
   check((await run(0, mode: mode))['refreshed'] == 0, 'No duplicate delivery');
+  check(
+    (await health())['heartbeat']['context'][2] == '15',
+    'Signed Agent heartbeat on idle poll',
+  );
   await owner.admin.run(
     'entry $set 15 secret $env'.split(' '),
     (p) => p == 'New value: '

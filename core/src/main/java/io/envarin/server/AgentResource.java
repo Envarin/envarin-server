@@ -311,6 +311,51 @@ public class AgentResource {
         return reply(Map.of("receipt",result.digest()));
     }
 
+    // Distinct from a validation report. An idle Agent can prove it has
+    // checked the current assignment without renewing any grants.
+    @POST @Path("{id}/heartbeat") @Consumes(APPLICATION_JSON)
+    public Response heartbeat(@PathParam("id") UUID id,byte[] raw) throws Exception {
+        var row=live(id);
+        var input=JSON.readTree((String)row.get("packet")).get("context");
+        var key=JSON.readTree((String)row.get("agent")).get("signing");
+        var packet=ConfigPacket.verify(raw,"agent-heartbeat",8,key);
+        var c=packet.context();
+        allow(c.subList(0,7).equals(List.of(input.get(0).asText(),setId.toString(),input.get(2).asText(),
+                row.get("environment_id").toString(),id.toString(),row.get("receipt"),input.get(9).asText())));
+        long issued=epoch(c.get(7)), now=Instant.now().getEpochSecond();
+        if (issued>now+60 || issued<now-120) throw new ClientErrorException(409);
+        db.update("""
+                INSERT INTO agent_heartbeat AS h(set_id,binding,revision,issued,packet) VALUES (?,?,?,?,?::jsonb)
+                ON CONFLICT (set_id,binding) DO UPDATE SET revision=excluded.revision,issued=excluded.issued,packet=excluded.packet
+                WHERE h.revision<excluded.revision OR (h.revision=excluded.revision AND h.issued<=excluded.issued)
+                """,setId,id,Integer.parseInt(c.get(2)),issued,packet.json());
+        return reply(Map.of("receipt",packet.digest()));
+    }
+
+    @GET @Path("environments/{env}/health")
+    public Response health(@PathParam("env") UUID env) throws Exception {
+        var set=sets.owned(setId,db.actor(selected));
+        db.one("SELECT id FROM project_environment WHERE id=? AND project_id=? AND owner_device=?",
+                env,set.project(),set.holder());
+        var jobs=JSON.createObjectNode();
+        for (var row : db.rows("""
+                SELECT j.id,j.receipt,job_allowed(j) AND j.governance_proof IS NOT NULL AND
+                       j.expires_at>clock_timestamp() AS eligible,h.packet::text AS heartbeat,
+                       (SELECT r.packet->'context'->>7 FROM secret_rotation r
+                        WHERE r.set_id=j.set_id AND r.environment_id=j.environment_id AND r.binding=j.id
+                        ORDER BY r.ordinal DESC LIMIT 1) AS rotation
+                FROM agent_job j LEFT JOIN agent_heartbeat h ON h.set_id=j.set_id AND h.binding=j.id AND h.revision=j.revision
+                WHERE j.set_id=? AND j.revision=? AND j.environment_id=?
+                """,setId,set.revision(),env)) {
+            var status=jobs.putObject(row.get("id").toString());
+            status.put("eligible",Boolean.TRUE.equals(row.get("eligible")));
+            status.put("input",(String)row.get("receipt"));
+            if (row.get("heartbeat")!=null) status.set("heartbeat",JSON.readTree((String)row.get("heartbeat")));
+            if (row.get("rotation")!=null) status.put("rotation",(String)row.get("rotation"));
+        }
+        return reply(Map.of("revision",set.revision(),"jobs",jobs));
+    }
+
     @GET @Path("environments/{env}")
     public Response evidence(@PathParam("env") UUID env) throws Exception {
         var set = sets.owned(setId,db.actor(selected));

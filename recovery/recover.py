@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline PostgreSQL backup and recovery for Envarin schema V19. Connection settings come from libpq."""
+"""Offline PostgreSQL backup and recovery for Envarin schema V20. Connection settings come from libpq."""
 import argparse
 import getpass
 import hashlib
@@ -18,7 +18,7 @@ project project_environment project_invite config_set config_revision config_gra
 config_proposal config_release report_challenge workload_report config_export
 change_policy change_reviewer config_change change_vote agent_job schema_pipeline
 schema_submission administration_event audit_reader audit_cursor audit_control audit_index access_review secret_rotation workload_trust fleet_event contact_alias distribution_event""".split()
-TRANSIENT = ["selected_identity", "selection_challenge", "quote_challenge", "trust_seen"]
+TRANSIENT = ["selected_identity", "selection_challenge", "quote_challenge", "trust_seen", "agent_heartbeat"]
 IDENTITIES = {"delivery_event": "id", "administration_event": "sequence", "change_policy": "version"}
 PROFILE = "envarin.poc/postgres-v19/1"
 LIMIT = 45 * 1024 * 1024
@@ -293,7 +293,7 @@ def restore(execute, state, streams, *, exercise=False):
     empty = " OR ".join(f"EXISTS (SELECT FROM {table})" for table in tables)
     query.append(f"""DO $$ BEGIN IF {empty} OR ({SCHEMA}) IS DISTINCT FROM
         ARRAY[{','.join(repr(t) for t in sorted(tables))}]::text[] THEN
-        RAISE EXCEPTION 'Need empty v19 target'; END IF; END $$;
+        RAISE EXCEPTION 'Need empty v20 target'; END IF; END $$;
         ALTER TABLE administration_event DISABLE TRIGGER project_audit;
         ALTER TABLE workload_trust DISABLE TRIGGER trust_guard;""")
     guarded = ("project_invite", "config_grant", "change_reviewer", "config_release", "schema_pipeline", "agent_job")

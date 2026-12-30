@@ -9,6 +9,12 @@ python3 examples/lab/run.py --client ../envarin
 
 The [Agent test](agent.dart) extends the [CI workflow](pipeline.md). It checks approval before enrollment, wrong pins and scopes, release denial before the first result, automatic renewal, repeated polling, independent build previews, invalid secrets, repair, removal and validation without CI permissions. It also removes approvals and publication signatures, changes a threshold, replays a genuine older revision, corrupts a checkpoint, simulates a failed delivery and catches up across two offline changes. A second binding requires one approval locally and rejects a later switch to immediate publication. The harness checks storage and process output for synthetic plaintext markers.
 
+## Connected Flutter workspace
+
+Run `python3 examples/lab/flutter_check.py ../envarin` from the server checkout with the Flutter SDK available. The test drives the connected Dart workspace with a separate Agent process. It enrolls a redistribution Agent, delegates a share, publishes an update, verifies the signed check-in and delivery, removes the binding and confirms the old Agent cannot fetch more work. The full lab also checks idle polls, current revision scoping and owner-only health access.
+
+For manual testing, use **Agents** in the owner's open project. Choose the set and environment and use **Enroll Agent** with the public contact generated below. After publication, **Setup details** supplies the public identifiers for operator initialization. Verify the owner pin and revision digest independently. Keep the vault and service credentials on the operator host.
+
 ## Try it manually
 
 Start the [interactive workspace](administration.md) and follow the [CI setup](pipeline.md) through installation of a passing repository schema. Keep the environment ID, set ID, current revision, CI public file and independently verified CI pin. The workspace prints separate paths for the temporary lab-agent and lab-schema secrets.
@@ -62,7 +68,7 @@ A 30-day delegation allows renewals after six days. Each report or CI grant last
 
 ## Unattended redistribution
 
-Use a separate service account and Agent vault. The owner enrolls the public key for one set and environment and opts in on each share. This role can read **all effective entries including secrets** in its scope. The service never receives decryption keys. Use matching V19 client and server builds. No additional database role grants are needed.
+Use a separate service account and Agent vault. The owner enrolls the public key for one set and environment and opts in on each share. This role can read **all effective entries including secrets** in its scope. The service never receives decryption keys. Use matching clients and the [V20 schema and API grants](../../README.md#customer-operated-agent).
 
 1. In the owner CLI run `agent-redistribute SET REV ENV CLIENT SUBJECT AGENT_PIN PUBLIC_FILE`. Complete publication and obtain BINDING, OWNER_PIN, REV and ANCHOR from `agents SET`.
 2. Initialize the Agent as above, replacing `refresh` with `redistribute` and using the dedicated client. Run `watch` with the same mode or use `once` to execute one pass.
