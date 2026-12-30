@@ -85,7 +85,7 @@ def test(issuer, api, passwords):
             agent_checks(peer,line,issuer,api,passwords)
             if line() != "PASS" or peer.wait(timeout=15):
                 raise RuntimeError("Client integration failed")
-            print("PASS  Flutter PKCE, enrollment, encrypted revisions, independent verification, delegation, signed health and revocation")
+            print("PASS  Flutter PKCE, enrollment, encrypted revisions, independent verification, change review, rejection, cancellation, approval, publication, delegation, signed health and revocation")
         finally:
             if peer.poll() is None:
                 peer.kill()

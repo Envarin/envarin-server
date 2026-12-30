@@ -79,6 +79,9 @@ public class ProvisionResource {
                     org_owner.display_name AS owner_name,
                     person.display_name AS recipient_name, device.display_name AS device_name,
                     tag.label AS organization_alias, device.fingerprint AS device_fingerprint,
+                    i.state='active' AND invite_allowed(i) AND EXISTS (
+                        SELECT 1 FROM change_reviewer r WHERE r.invitation=i.id AND r.removed_at IS NULL
+                    ) AS reviewer,
                     CASE WHEN o.membership_id=? THEN e.owner_device=? ELSE i.device IS NULL OR i.device=? END AS usable,
                     i.expires_at<clock_timestamp() AS expired,o.membership_id=? AS outgoing
                 FROM project_invite i JOIN project_environment e ON e.id=i.environment_id

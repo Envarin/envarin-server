@@ -7,6 +7,14 @@ Use only synthetic data. Start from the [administration walkthrough](administrat
 python3 examples/lab/run.py --client ../envarin
 ```
 
+## Use the connected Flutter apps
+
+Run `python3 examples/lab/flutter_workspace.py --client ../envarin --macos` from the server checkout, or omit `--macos` for web only. Follow the Flutter README in the client checkout to provision a recipient. The owner opens **Changes**, selects the set and environment and expands the publication rules to nominate the reviewer and configure the required votes. The reviewer opens **Review inbox** under the invited relationship. After approval, the submitting owner refreshes **Changes** and explicitly publishes. Use separate browser profiles to keep the two sessions independent.
+
+The API uses existing V20 tables. The access list indicates reviewer assignments and the review queue reports prior decisions for the same person in the same environment. Change details expose aggregate internal and total votes, plus a prior-vote flag for the reviewer. The publication transaction independently checks quorum. Deploy the matching server and clients together.
+
+Run `python3 examples/lab/flutter_check.py ../envarin` after `./mvnw -q verify` for the connected Dart scenario with disposable Keycloak and PostgreSQL. It covers rejection, cancellation, stale changes, device codes, repeat votes, a governed timeout update with automatic grant refresh and publication of a signed Agent enrollment.
+
 ## Enroll two reviewers
 
 Keep the existing lab-member invitation as INVITE1 and its independently checked code as CODE1. To provision lab-partner as an additional reviewer, get that user's subject UUID with `account`. The user must act through the original partner organization relationship.

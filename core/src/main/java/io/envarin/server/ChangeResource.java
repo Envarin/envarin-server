@@ -133,7 +133,7 @@ public class ChangeResource {
     public Response inspect(@PathParam("set") UUID set,@PathParam("id") UUID id) throws Exception {
         var actor=db.actor(selected);
         sets.owned(set,actor);
-        return details(id,"owner",actor.device());
+        return details(id,"owner",actor.device(),set);
     }
 
     private ProvisionResource.Context reviewer(UUID invite,AdminDb.Actor actor) throws Exception {
@@ -148,33 +148,45 @@ public class ChangeResource {
     public Response reviews(@PathParam("invite") UUID invite) throws Exception {
         reviewer(invite,db.actor(selected));
         return reply(db.rows("""
-                SELECT id,target,created_at::text AS created FROM config_change
-                WHERE state='pending' AND jsonb_exists(body->'governance'->'notes',?)
-                ORDER BY created_at DESC
-                """,invite.toString()));
+                SELECT c.id,c.target,c.created_at::text AS created,v.decision
+                FROM config_change c JOIN project_invite i ON i.id=?
+                LEFT JOIN change_vote v ON v.change_id=c.id AND v.environment_id=i.environment_id
+                    AND v.issuer=i.issuer AND v.subject=i.subject
+                WHERE c.state='pending' AND jsonb_exists(c.body->'governance'->'notes',?)
+                ORDER BY c.created_at DESC
+                """,invite,invite.toString()));
     }
 
     @GET @Path("reviews/{invite}/{id}")
     public Response review(@PathParam("invite") UUID invite,@PathParam("id") UUID id) throws Exception {
         reviewer(invite,db.actor(selected));
-        return details(id,invite.toString(),null);
+        return details(id,invite.toString(),null,null);
     }
 
-    private Response details(UUID id,String slot,UUID owner) throws Exception {
+    private Response details(UUID id,String slot,UUID owner,UUID set) throws Exception {
         var row=db.one("SELECT author,state,body::text AS body,requirements::text AS rules FROM config_change WHERE id=?",id);
         if (owner!=null) allow(owner.equals(row.get("author")));
         else current("pending".equals(row.get("state")));
         JsonNode body=JSON.readTree((String)row.get("body"));
+        if (owner!=null) allow(body.path("updates").has(set.toString()));
         var packet=body.path("governance").path("notes").path(slot);
         allow(packet.isObject());
         var revisions=new TreeMap<String,String>();
         body.get("updates").properties().forEach(e->revisions.put(e.getKey(),e.getValue().path("context").path(2).asText()));
         var counts=db.rows("""
-                SELECT environment_id,decision,count(*) AS total FROM change_vote WHERE change_id=?
-                GROUP BY environment_id,decision
+                SELECT v.environment_id,v.decision,count(*) AS total,
+                       count(*) FILTER (WHERE i.organization_id=p.organization_id) AS internal
+                FROM change_vote v JOIN project_invite i ON i.id=v.invitation
+                JOIN project_environment e ON e.id=v.environment_id JOIN project p ON p.id=e.project_id
+                WHERE v.change_id=? GROUP BY v.environment_id,v.decision
                 """,id);
+        // A second invitation or device for the same person cannot cast another vote.
+        var voted=owner==null && !db.rows("""
+                SELECT 1 FROM change_vote v JOIN project_invite i ON i.environment_id=v.environment_id
+                    AND i.issuer=v.issuer AND i.subject=v.subject WHERE i.id=? AND v.change_id=?
+                """,UUID.fromString(slot),id).isEmpty();
         return reply(Map.of("packet",packet,"state",row.get("state"),"requirements",JSON.readTree((String)row.get("rules")),
-                "votes",counts,"revisions",revisions,"delegated",body.has("agents")));
+                "votes",counts,"revisions",revisions,"delegated",body.has("agents"),"voted",voted));
     }
 
     @POST @Path("reviews/{invite}/{id}/{decision}") @Consumes(APPLICATION_JSON)
