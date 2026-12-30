@@ -54,7 +54,7 @@ public class SchemaPipelineResource {
             throw new ClientErrorException(409);
         UUID env = AdminDb.id(c.get(3)), subject = AdminDb.id(c.get(7)), grant = AdminDb.id(c.get(8));
         String client = c.get(6);
-        allow(client.matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.CLIENT.equals(client));
+        allow(client.matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.interactiveClient(client));
         db.one("SELECT id FROM project_environment WHERE id=? AND project_id=? AND owner_device=?",
                 env, set.project(), actor.device());
         if (!db.rows("""

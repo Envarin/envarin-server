@@ -61,7 +61,7 @@ public class DeliveryResource {
         boolean scoped = token.getClaim("scope") instanceof String scope
                 && Arrays.asList(scope.split(" ")).contains("envarin." + action);
         try (var connection = database.getConnection()) {
-            if (MemberAccess.CLIENT.equals(client)) {
+            if (MemberAccess.interactiveClient(client)) {
                 scoped = scoped && access.active(connection, relationship) != null;
             }
             var pins = scoped ? authorize(connection, relationship, client, action) : null;

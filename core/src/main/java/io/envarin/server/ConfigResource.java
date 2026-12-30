@@ -371,6 +371,24 @@ public class ConfigResource {
         return reply(Map.of("grant",grant,"revision",set.revision(),"rights",view.context().get(5)));
     }
 
+    // Discovery is scoped to the same active invitation and device as a read.
+    // Do not return packets, titles, environment keys or the verification code.
+    @GET @Path("received/{invite}")
+    public Response received(@PathParam("invite") UUID invite) throws Exception {
+        var actor = db.actor(selected);
+        var context = invitations.context(invite, actor);
+        allow(!context.holder() && context.state().equals("active"));
+        return reply(db.rows("""
+                SELECT g.id,g.set_id,g.revision,g.rights,g.revision<>s.head AS stale
+                FROM config_grant g JOIN config_set s ON s.id=g.set_id
+                JOIN project_invite i ON i.id=g.invitation
+                JOIN project_environment e ON e.id=i.environment_id
+                WHERE g.invitation=? AND g.revoked_at IS NULL
+                  AND e.project_id=s.project_id AND e.owner_device=s.holder
+                ORDER BY g.set_id
+                """,invite));
+    }
+
     @GET @Path("{set}/grants")
     public Response grants(@PathParam("set") UUID id) throws Exception {
         var set = owned(id,db.actor(selected));

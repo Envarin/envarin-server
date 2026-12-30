@@ -48,7 +48,7 @@ public class AuditResource {
     public Response add(Reader input) throws Exception {
         var actor=owner();
         if (input==null || input.client()==null || input.subject()==null ||
-                !input.client().matches("[a-zA-Z0-9._-]{1,100}") || MemberAccess.CLIENT.equals(input.client()))
+                !input.client().matches("[a-zA-Z0-9._-]{1,100}") || MemberAccess.interactiveClient(input.client()))
             throw new BadRequestException();
         var id=UUID.randomUUID();
         db.update("""

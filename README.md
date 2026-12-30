@@ -53,6 +53,29 @@ The first test uses the frozen public exchange. It checks missing and invalid to
 
 The optional [Dart driver](examples/lab/exchange.dart) creates two in-memory peers in one process. It passes their public pins directly to the trusted provisioning harness. The two service accounts obtain independent tokens and exercise the real HTTP API. The receiver uses the original source pin and receipt held outside the API to verify the response. A successful run reports local decryption of revision 2.
 
+## Flutter desktop and web
+
+With a matching Flutter and Rust client checkout, run the following in a private terminal after `./mvnw -q verify`. Add the Rust target `wasm32-unknown-unknown` for the pinned client toolchain first. Omit `--macos` for web only.
+
+```sh
+python3 examples/lab/flutter_workspace.py --client ../envarin --macos
+```
+
+The launcher binds the web origin before starting the disposable realm, creates a temporary client environment file, builds the UI and serves it until you press Return. It prints temporary credentials only in the interactive terminal. Use `--check` to build and stop without displaying credentials. For a separately served build, use `python3 examples/lab/run.py --client ../envarin --workspace --ui-origin http://127.0.0.1:8148` and copy the three printed public settings to the client’s ignored `apps/flutter/.env`.
+
+For an existing test realm, use these public Keycloak clients with the standard flow, required S256 PKCE, no direct grants, no service accounts and no implicit flow. Include the interactive scope and the API audience as in the lab. Keep the two interactive IDs reserved when registering machines.
+
+| Client | Redirect and origin |
+| --- | --- |
+| `envarin-cli` | CLI and macOS use the native loopback redirect `http://127.0.0.1/callback` with an ephemeral port |
+| `envarin-web` | Use the exact web origin with a trailing slash for the redirect and without the slash for Web Origins |
+
+Set `ENVARIN_UI_ORIGIN` on Quarkus to the same exact browser origin to allow cross-origin API calls. Keep it unset for same-origin or native-only use. See [Quarkus CORS configuration](https://quarkus.io/guides/security-cors) and [Keycloak browser client configuration](https://www.keycloak.org/securing-apps/javascript-adapter).
+
+After running `python3 scripts/test_workspace.py` from the client repository, run `python3 examples/lab/flutter_check.py ../envarin` here to test both client registrations, CORS allow/deny behavior, explicit device selection, encrypted CRUD, revision conflicts and revocation. The harness drives the Dart client with disposable owner, partner administrator and member accounts. It covers partner membership, direct relationship isolation, invalid device codes, signed verification and provisioning, restricted grants, superseded revisions, refresh and revocation. It does not automate the OS file chooser.
+
+The connected workspace lists invitation routing IDs and device eligibility via `GET /v1/access`. An active recipient can list grant metadata for the selected relationship and device via `GET /v1/sets/received/{invite}`. The response contains set and grant IDs, revision, rights and stale status. Fetching the encrypted view still requires the audited `GET /v1/sets/{set}/grants/{invite}/read` request.
+
 ## Backup and secure restoration
 
 The [recovery guide](recovery/README.md) covers encrypted PostgreSQL backups, incremental recovery checkpoints, independent rollback detection and an isolated restore drill. The [managed workflow](recovery/managed.md) adds threshold approvals, scheduled captures, periodic exercises and authorized expiration of closed backup chains. [Backup key rotation](recovery/managed.md#rotate-backup-keys) covers custodian changes, compromised devices and verified suite migration. The full lab exercises both recovery paths with synthetic data.

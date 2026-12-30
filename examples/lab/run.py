@@ -11,6 +11,8 @@ import socket
 import subprocess as sp
 import sys
 import time
+import tempfile
+import re
 
 import membership
 import administration
@@ -173,7 +175,20 @@ def fresh(client, issuer, url):
                 peer.kill()
 
 
-def run(client, interactive, workspace=False, lease=None):
+def ui_realm(directory, origin):
+    # The disposable web client has one exact return URL, separate from native loopback redirects.
+    if not re.fullmatch(r"http://127[.]0[.]0[.]1:[1-9][0-9]{0,4}", origin) or parse.urlsplit(origin).port > 65535:
+        raise ValueError("Expected http://127.0.0.1:PORT")
+    realm = json.loads((HERE / "envarin-realm.json").read_text())
+    native = next(c for c in realm["clients"] if c["clientId"] == "envarin-cli")
+    realm["clients"].append({**native, "clientId": "envarin-web",
+                             "webOrigins": [origin], "redirectUris": [origin + "/"]})
+    path = Path(directory) / "ui-realm.json"
+    path.write_text(json.dumps(realm))
+    return str(path)
+
+
+def run(client, interactive, workspace=False, lease=None, ui_origin=None, on_workspace=None):
     server = None
     try:
         compose("up", "-d", "--wait", "--wait-timeout", "120")
@@ -190,6 +205,9 @@ def run(client, interactive, workspace=False, lease=None):
                     "ENVARIN_JDBC_URL": f"jdbc:postgresql://127.0.0.1:{port('db', 5432)}/envarin",
                     "ENVARIN_DB_USER": "delivery_api", "ENVARIN_DB_PASSWORD": runtime_password,
                     "QUARKUS_FLYWAY_USERNAME": "lab", "QUARKUS_FLYWAY_PASSWORD": SECRETS["LAB_DB_PASSWORD"]}
+
+        if ui_origin:
+            settings["ENVARIN_UI_ORIGIN"] = ui_origin
 
         def restart():
             nonlocal server
@@ -265,7 +283,15 @@ def run(client, interactive, workspace=False, lease=None):
         if not workspace:
             settings["ENVARIN_REVIEWS_POLL_SECONDS"] = "1"
         restart()
+        if on_workspace:
+            on_workspace(issuer, url.split("/v1/")[0], SECRETS)
+            return
         if workspace:
+            if ui_origin:
+                print("Flutter settings for apps/flutter/.env")
+                print("ENVARIN_ISSUER=" + issuer)
+                print("ENVARIN_API_URL=" + url.split("/v1/")[0])
+                print("ENVARIN_WEB_ORIGIN=" + ui_origin)
             administration.workspace(client,issuer,url.split("/v1/")[0],SECRETS)
             return
         boundaries(issuer, url, restart)
@@ -299,7 +325,10 @@ if __name__ == "__main__":
     parser.add_argument("--workload-identity",action="store_true",help="Include the isolated Kubernetes and Vault database lease scenario")
     parser.add_argument("--protected-device", action="store_true", help="Provision the leased workload with disposable SoftHSM")
     parser.add_argument("--attested-device", action="store_true", help="Require a quote from the isolated TPM simulator")
+    parser.add_argument("--ui-origin", help="Enable Flutter web in --workspace at http://127.0.0.1:PORT")
     args = parser.parse_args()
+    if args.ui_origin and not args.workspace:
+        parser.error("--ui-origin requires --workspace")
     if args.attested_device and not args.protected_device:
         parser.error("--attested-device requires --protected-device")
     if args.protected_device and not args.workload_identity:
@@ -315,5 +344,9 @@ if __name__ == "__main__":
             fixture.attested_device = args.attested_device
             SECRETS["LAB_REALM_FILE"]=str(fixture.home/"lease-realm.json")
             run(args.client.resolve(),False,lease=fixture)
+    elif args.ui_origin:
+        with tempfile.TemporaryDirectory() as tmp:
+            SECRETS["LAB_REALM_FILE"] = ui_realm(tmp, args.ui_origin)
+            run(args.client.resolve(), False, True, ui_origin=args.ui_origin)
     else:
         run(args.client.resolve() if args.client else None, args.interactive, args.workspace)

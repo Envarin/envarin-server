@@ -12,11 +12,13 @@ import java.util.UUID;
 
 @RequestScoped
 class MemberAccess {
-    static final String CLIENT = "envarin-cli";
+    static boolean interactiveClient(Object client) {
+        return "envarin-cli".equals(client) || "envarin-web".equals(client);
+    }
     @Inject JsonWebToken token;
 
     boolean interactive() {
-        return CLIENT.equals(token.getClaim("azp"))
+        return interactiveClient(token.getClaim("azp"))
                 && token.getTokenID() != null && !token.getTokenID().isBlank()
                 && token.getClaim("scope") instanceof String scope
                 && Arrays.asList(scope.split(" ")).contains("envarin.interactive");

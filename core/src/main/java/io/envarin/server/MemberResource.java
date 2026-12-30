@@ -36,7 +36,9 @@ public class MemberResource {
     public Response memberships() throws SQLException {
         if (!access.interactive()) return reply(403, null);
         try (var db = database.getConnection(); var query = db.prepareStatement("""
-                SELECT m.id, m.display_name, o.id, o.display_name, m.root_pin
+                SELECT m.id, m.display_name, o.id, o.display_name, m.root_pin,
+                       EXISTS (SELECT 1 FROM organization_owner own WHERE own.membership_id=m.id
+                               AND own.organization_id=m.organization_id)
                 FROM membership m LEFT JOIN organization o ON o.id=m.organization_id
                 WHERE m.issuer=? AND m.subject=? AND m.suspended_at IS NULL AND o.suspended_at IS NULL
                   AND m.expires_at>clock_timestamp() ORDER BY m.id
@@ -50,7 +52,7 @@ public class MemberResource {
                     identities.add(Map.of("id", id, "name", rows.getString(2),
                             "organizationId", Objects.toString(rows.getObject(3), ""),
                             "organization", Objects.toString(rows.getString(4), ""),
-                            "rootPin", rows.getString(5), "active", access.active(db, id) != null));
+                            "rootPin", rows.getString(5), "owner", rows.getBoolean(6), "active", access.active(db, id) != null));
                 }
             }
             return reply(200, identities);

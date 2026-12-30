@@ -74,7 +74,9 @@ public class ProvisionResource {
     public Object list() throws SQLException {
         var actor=db.actor(selected);
         return db.rows("""
-                SELECT i.id,i.state,i.subject,i.organization_id,p.name AS project,e.name AS environment,
+                SELECT i.id,i.state,i.subject,i.organization_id,e.project_id,i.environment_id,
+                    p.name AS project,e.name AS environment,
+                    CASE WHEN o.membership_id=? THEN e.owner_device=? ELSE i.device IS NULL OR i.device=? END AS usable,
                     i.expires_at<clock_timestamp() AS expired,o.membership_id=? AS outgoing
                 FROM project_invite i JOIN project_environment e ON e.id=i.environment_id
                 JOIN project p ON p.id=e.project_id JOIN organization_owner o ON o.organization_id=p.organization_id
@@ -82,7 +84,7 @@ public class ProvisionResource {
                 (o.membership_id=m.id OR (i.issuer=m.issuer AND i.subject::text=m.subject
                  AND i.organization_id IS NOT DISTINCT FROM m.organization_id
                  AND (i.recipient IS NULL OR i.recipient=m.id))) ORDER BY i.expires_at
-                """,actor.membership(),actor.membership());
+                """,actor.membership(),actor.device(),actor.device(),actor.membership(),actor.membership());
     }
 
     // Lock the invitation through each decision and its event. Recheck both

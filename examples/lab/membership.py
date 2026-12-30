@@ -25,7 +25,7 @@ class LoginForm(HTMLParser):
             self.action = dict(attrs)["action"]
 
 
-def authorize(issuer, link, password, username="lab-member"):
+def authorize(issuer, link, password, username="lab-member", *, web_origin=None):
     """Submit only the temporary Keycloak realm's login form, like a browser."""
     if not link.startswith(issuer + "/protocol/openid-connect/auth?"):
         raise ValueError("Unexpected authorization endpoint")
@@ -39,7 +39,13 @@ def authorize(issuer, link, password, username="lab-member"):
             return req.full_url.startswith(issuer + "/") and super().return_ok(cookie, req)
 
     jar = http.cookiejar.CookieJar(LabCookies(secure_protocols=("https", "http")))
-    browser = request.build_opener(request.ProxyHandler({}), request.HTTPCookieProcessor(jar))
+    class FragmentReturn(request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if web_origin and newurl.startswith(web_origin + "/#"):
+                return None
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    browser = request.build_opener(request.ProxyHandler({}), request.HTTPCookieProcessor(jar), FragmentReturn())
     form = LoginForm()
     with browser.open(link, timeout=10) as page:
         form.feed(page.read().decode())
@@ -48,19 +54,26 @@ def authorize(issuer, link, password, username="lab-member"):
     callback = query["redirect_uri"][0]
     if not callback.startswith("http://127.0.0.1:"):
         raise ValueError("Expected loopback redirect")
-    try:
-        browser.open(callback + "?state=incorrect&code=sample", timeout=5)
-    except error.HTTPError as ex:
-        if ex.code != 400:
-            raise
+    if web_origin:
+        if callback != web_origin + "/" or query["response_mode"] != ["fragment"]:
+            raise ValueError("Unexpected web callback")
     else:
-        raise ValueError("Unexpected callback state accepted")
+        try:
+            browser.open(callback + "?state=incorrect&code=sample", timeout=5)
+        except error.HTTPError as ex:
+            if ex.code != 400:
+                raise
+        else:
+            raise ValueError("Unexpected callback state accepted")
     form_data = parse.urlencode({"username": username, "password": password}).encode()
     origin = issuer.split('/realms/')[0]
     login = request.Request(form.action, form_data, {"Origin": origin, "Referer": link})
     try:
         page = browser.open(login, timeout=10)
     except error.HTTPError as ex:
+        location = ex.headers.get("Location", "")
+        if web_origin and ex.code == 302 and location.startswith(web_origin + "/#"):
+            return parse.urlsplit(location).fragment
         notice = re.search(r'<p class="instruction">([^<>]+)</p>', ex.read().decode())
         raise RuntimeError(notice.group(1) if notice else "Login form rejected") from ex
     with page as result:

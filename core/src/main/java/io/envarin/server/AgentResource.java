@@ -72,7 +72,7 @@ public class AgentResource {
                     && versions.get(c.get(1)).toString().equals(c.get(2)) && owner.equals(c.get(4))
                     && item.getKey().equals(c.get(8)) && c.get(9).equals(digests.get(c.get(1)))
                     && MemberProof.contactPin(agent).equals(c.get(10)) && !owner.equals(c.get(10))
-                    && c.get(11).matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.CLIENT.equals(c.get(11)));
+                    && c.get(11).matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.interactiveClient(c.get(11)));
             AdminDb.id(item.getKey());
             AdminDb.id(c.get(12));
             long now = Instant.now().getEpochSecond();
@@ -84,7 +84,7 @@ public class AgentResource {
             } else {
                 allow(c.get(13).equals("refresh") && MemberProof.contactPin(machine).equals(c.get(5))
                         && !c.get(5).equals(c.get(10)) && !c.get(5).equals(owner)
-                        && c.get(6).matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.CLIENT.equals(c.get(6))
+                        && c.get(6).matches("[a-zA-Z0-9._-]{1,100}") && !MemberAccess.interactiveClient(c.get(6))
                         && !c.get(6).equals(c.get(11)) && !c.get(7).equals(c.get(12)));
                 AdminDb.id(c.get(7));
             }
