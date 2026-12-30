@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:envarin_cli/connect.dart';
 import 'package:envarin_cli/rotation_policy.dart';
+import 'package:envarin_crypto/distribution.dart';
 import 'package:envarin_crypto/envarin_crypto.dart' show Json;
 import 'package:envarin_crypto/scenario.dart'
     show Rejected, Participant, LabRole;

@@ -51,7 +51,7 @@ public class ConfigResource {
     }
 
     // One lock orders edits, view replacements, revocations and proposal decisions.
-    private SetInfo lock(UUID id) throws Exception {
+    SetInfo lock(UUID id) throws Exception {
         var row = db.one("""
                 SELECT s.project_id,s.holder,s.head,s.digest FROM config_set s JOIN project p ON p.id=s.project_id
                 WHERE s.id=? AND p.archived_at IS NULL FOR UPDATE OF s FOR SHARE OF p
@@ -365,7 +365,7 @@ public class ConfigResource {
                 """,env,actor.device(),actor.membership()).get("project_id");
     }
 
-    private Map<String,Object> latest(UUID env) throws Exception {
+    Map<String,Object> latest(UUID env) throws Exception {
         var rows=db.rows("""
                 SELECT version,digest,packet::text AS packet FROM distribution_event
                 WHERE environment_id=? AND grant_id IS NULL ORDER BY version DESC LIMIT 1
@@ -381,8 +381,12 @@ public class ConfigResource {
     }
 
     private void record(UUID env,int version,UUID grant,ConfigPacket packet) throws Exception {
+        record(env,version,grant,packet,packet.json());
+    }
+
+    void record(UUID env,int version,UUID grant,ConfigPacket packet,String evidence) throws Exception {
         current(Boolean.TRUE.equals(db.one("SELECT distribution_record(?,?,?::uuid,?,?::jsonb) AS ok",
-                env,version,grant,packet.digest(),packet.json()).get("ok")));
+                env,version,grant,packet.digest(),evidence).get("ok")));
     }
 
     @PUT @Path("distribution/{env}") @Consumes(APPLICATION_JSON)
@@ -402,7 +406,9 @@ public class ConfigResource {
         var actor=db.actor(selected);
         var set=owned(id,actor);
         var row=db.one("""
-                SELECT d.packet::text AS packet,g.invitation FROM distribution_event d
+                SELECT ((d.packet-'mandate'-'progress') ||
+                    CASE WHEN d.packet->'progress' IS NOT NULL THEN jsonb_build_object('authority',g.packet->'authority')
+                    ELSE '{}'::jsonb END)::text AS packet,g.invitation FROM distribution_event d
                 JOIN config_grant g ON g.id=d.grant_id
                 WHERE g.set_id=? AND g.id=? AND g.revoked_at IS NULL
                 """,id,grant);
@@ -411,7 +417,7 @@ public class ConfigResource {
     }
 
     private void continuation(SetInfo set,Access access,AdminDb.Actor actor,ConfigPacket view,
-                              UUID grant,JsonNode raw) throws Exception {
+                              UUID grant,JsonNode raw,JsonNode mandate) throws Exception {
         var receipt=ConfigPacket.verify(JSON.writeValueAsBytes(raw),"continuation",13,access.key("owner"));
         var c=receipt.context();
         UUID env=(UUID)db.one("SELECT environment_id FROM project_invite WHERE id=?",access.invitation()).get("environment_id");
@@ -419,7 +425,27 @@ public class ConfigResource {
         var policy=latest(env);
         current(c.subList(0,7).equals(view.context()) && c.get(7).equals(view.digest())
                 && c.get(8).equals(set.digest()) && c.get(9).equals(policy.get("digest")));
-        allow(Set.of("follow","pinned").contains(c.get(11)) && Set.of("review","clear").contains(c.get(12)));
+        allow(Set.of("review","clear").contains(c.get(12)));
+        if (mandate!=null) {
+            allow("manual".equals(c.get(10)) && "agent".equals(c.get(11)) && "clear".equals(c.get(12)));
+            var authorization=ConfigPacket.verify(JSON.writeValueAsBytes(mandate),"redistribution",13,access.key("owner"));
+            var m=authorization.context();
+            allow(m.subList(0,7).equals(view.context()) && m.get(7).equals(env.toString())
+                    && m.get(11).equals(policy.get("digest")));
+            db.one("""
+                    SELECT id FROM agent_job j WHERE j.id=? AND j.set_id=? AND j.revision=? AND j.environment_id=?
+                      AND j.packet->'context'->>13='redistribute' AND j.packet->'context'->>10=?
+                      AND j.packet->'context'->>14=? AND j.packet->'context'->>4=?
+                      AND job_allowed(j) AND j.expires_at>clock_timestamp() AND j.governance_proof IS NOT NULL
+                    FOR SHARE OF j
+                    """,AdminDb.id(m.get(8)),set.id(),set.revision(),env,m.get(9),m.get(10),m.get(12));
+            var evidence=raw.deepCopy();
+            ((com.fasterxml.jackson.databind.node.ObjectNode)evidence).set("mandate",mandate);
+            insertGrant(set,access.invitation(),grant,view);
+            record(env,(int)policy.get("version"),grant,receipt,evidence.toString());
+            return;
+        }
+        allow(Set.of("follow","pinned").contains(c.get(11)));
         if (!"manual".equals(c.get(10))) {
             // Compare and swap the exact live grant. Never resurrect a revoked
             // or superseded grant, widen rights, skip a revision or unpin it.
@@ -435,7 +461,7 @@ public class ConfigResource {
         record(env,(int)policy.get("version"),grant,receipt);
     }
 
-    private void insertGrant(SetInfo set,UUID invite,UUID grant,ConfigPacket view) throws Exception {
+    void insertGrant(SetInfo set,UUID invite,UUID grant,ConfigPacket view) throws Exception {
         retire(set.id(),invite);
         db.update("""
                 INSERT INTO config_grant(id,set_id,revision,invitation,rights,packet)
@@ -448,13 +474,13 @@ public class ConfigResource {
         var actor = db.actor(selected);
         var set = owned(id,actor);
         var access = access(set,invite,actor,true);
-        var request=ConfigPacket.parse(input,160000);
+        var request=ConfigPacket.parse(input,240000);
         boolean managed=request.has("receipt");
-        if(managed && (request.size()!=2 || !request.has("view"))) throw new BadRequestException();
+        if(managed && (request.size()!=(request.has("mandate")?3:2) || !request.has("view"))) throw new BadRequestException();
         var view = ConfigPacket.verify(managed?JSON.writeValueAsBytes(request.get("view")):input,"view",7,access.key("owner"));
         scope(view,set,access);
         var grant = AdminDb.id(view.context().get(6));
-        if (managed) continuation(set,access,actor,view,grant,request.get("receipt"));
+        if (managed) continuation(set,access,actor,view,grant,request.get("receipt"),request.get("mandate"));
         else insertGrant(set,invite,grant,view);
         db.event(actor,"config-share",grant);
         return reply(Map.of("grant",grant,"revision",set.revision(),"rights",view.context().get(5)));
@@ -488,6 +514,9 @@ public class ConfigResource {
                 SELECT g.id,g.invitation,g.rights,g.revision,i.environment_id,g.revision<>? AS stale,
                     coalesce(d.packet->'context'->>11,'manual') AS mode,
                     coalesce(d.packet->'context'->>12='review',false) AS pending,
+                    d.packet->'mandate'->'context'->>8 AS binding,
+                    (d.packet->'mandate' IS NOT NULL AND d.version<>(SELECT max(v.version) FROM distribution_event v
+                        WHERE v.environment_id=i.environment_id AND v.grant_id IS NULL)) AS policy_changed,
                     (i.state='active' AND i.expires_at>clock_timestamp() AND invite_allowed(i)) AS active
                 FROM config_grant g JOIN project_invite i ON i.id=g.invitation
                 LEFT JOIN distribution_event d ON d.grant_id=g.id

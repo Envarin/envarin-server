@@ -80,7 +80,7 @@ public class AgentResource {
             db.one("SELECT id FROM project_environment WHERE id=? AND project_id=? AND owner_device=?",
                     AdminDb.id(c.get(3)),project,device);
             if (machine.isNull()) {
-                allow(Set.of("validate","rotate").contains(c.get(13)) && c.subList(5,8).equals(List.of("-","-","-")));
+                allow(Set.of("validate","rotate","redistribute").contains(c.get(13)) && c.subList(5,8).equals(List.of("-","-","-")));
             } else {
                 allow(c.get(13).equals("refresh") && MemberProof.contactPin(machine).equals(c.get(5))
                         && !c.get(5).equals(c.get(10)) && !c.get(5).equals(owner)
@@ -205,6 +205,24 @@ public class AgentResource {
         return reply(Map.of("receipt",packet.digest()));
     }
 
+    @Inject GrantRedistribution redistribution;
+
+    @GET @Path("{id}/redistribution")
+    public Response queue(@PathParam("id") UUID id) throws Exception {
+        return reply(redistribution.queue(live(id)));
+    }
+
+    @GET @Path("{id}/redistribution/{parent}")
+    public Response delivery(@PathParam("id") UUID id,@PathParam("parent") UUID parent) throws Exception {
+        return reply(redistribution.task(live(id),parent));
+    }
+
+    @POST @Path("{id}/redistribution/{parent}") @Consumes(APPLICATION_JSON)
+    public Response redistribute(@PathParam("id") UUID id,@PathParam("parent") UUID parent,byte[] raw) throws Exception {
+        var set=sets.lock(setId);
+        return reply(redistribution.deliver(set,live(id),parent,raw));
+    }
+
     @GET @Path("{id}/history/{revision}")
     public Response history(@PathParam("id") UUID id, @PathParam("revision") int revision) throws Exception {
         var current = live(id);
@@ -258,7 +276,7 @@ public class AgentResource {
         if (!data.isObject() || data.size()!=2 || !data.has("grant")) throw new BadRequestException();
         var key = JSON.readTree((String)row.get("agent")).get("signing");
         var input = JSON.readTree((String)row.get("packet")).get("context");
-        allow(!"rotate".equals(input.path(13).textValue()));
+        allow(Set.of("validate","refresh").contains(input.path(13).textValue()));
         var result = ConfigPacket.verify(JSON.writeValueAsBytes(data.path("result")),"agent-result",5,key);
         var r = result.context();
         allow(r.get(0).equals(id.toString()) && r.get(1).equals(input.get(9).textValue()) && r.get(2).equals(row.get("receipt")));

@@ -152,7 +152,7 @@ Future<void> agentTest(
   } finally {
     login.close();
   }
-  Future<Json> deliver(Json task) async {
+  Future<Json> deliver(Json task, {String purpose = "refresh"}) async {
     final device = await Participant.vault(
       LabRole.member,
       'project',
@@ -170,7 +170,7 @@ Future<void> agentTest(
           'environment': env,
           'id': binding,
           'expected': expected,
-          'mode': 'refresh',
+          'mode': purpose,
         },
         'task': task,
         'history': false,
@@ -413,4 +413,126 @@ Future<void> agentTest(
   await audit.observe(0);
   await owner.run('witness-revoke $project ${audit.reader}');
   await audit.observe(1);
+
+  const mode = 'redistribute';
+  final added = await edit('agent-redistribute $set 13 $env $identity');
+  binding = added['binding'];
+  final anchor2 = await owner.run('agents $set') as Json;
+  await run(0, mode: mode, init: anchor2);
+  await run(1, mode: 'validate');
+  final read = 'read-set $set $invite $code --reveal';
+  final share = 'share $set 14 $invite $code secret.read';
+  await deny(owner.run('$share agent:$invite'), 0);
+  await owner.run('$share agent:$binding');
+  await owner.admin.run(
+    'override $set 14 $entry $env'.split(' '),
+    (p) => p == 'New value: ' ? 'samplePipelineChanged' : owner.local['unlock'],
+  );
+  await deny(member.run(read), 409);
+  check((await run(0, mode: mode))['refreshed'] == 1, 'Unattended delivery');
+  check(
+    (await member.run(read))['entries'].single['value'] ==
+        'samplePipelineChanged',
+    'Recipient verifies Agent view',
+  );
+  check((await run(0, mode: mode))['refreshed'] == 0, 'No duplicate delivery');
+  await owner.admin.run(
+    'entry $set 15 secret $env'.split(' '),
+    (p) => p == 'New value: '
+        ? 'samplePipelineNew'
+        : p == 'Entry name: '
+        ? 'PIPELINE_FIXTURE_NEW'
+        : owner.local['unlock'],
+  );
+  await edit('override $set 16 $entry $env');
+  check(
+    (await run(2, mode: mode))['review'] == 1,
+    'New secret held through offline catch-up',
+  );
+  check(
+    (await member.run(read))['entries'].single['name'] ==
+        'PIPELINE_FIXTURE_TOKEN',
+    'Withhold new names',
+  );
+  await edit('override $set 17 $entry $env');
+  check(
+    (await run(2, mode: mode))['review'] == 1,
+    'Withheld secret remains pending',
+  );
+  final distribution = Distribution(owner.admin.api, (request) async {
+    final device = await Participant.vault(
+      LabRole.member,
+      'project',
+      Directory(owner.local['directory']),
+      'laptop',
+      [owner.local['unlock']],
+    );
+    try {
+      return await device.request('config', {
+        'operation': {'type': 'distribution', 'request': request},
+      }) as Json;
+    } finally {
+      await device.close();
+    }
+  });
+  final head18 = await owner.admin.api('GET', 'sets/$set') as Json;
+  final grant18 = (await owner.run('grants $set') as List).single;
+  check(
+    (await distribution.pending(head18, grant18['id'])).single ==
+        'PIPELINE_FIXTURE_NEW',
+    'Owner verifies signed pending names',
+  );
+  await owner.run('share $set 18 $invite $code secret.name agent:$binding');
+  await edit('override $set 18 $entry $env');
+  check((await run(0, mode: mode))['refreshed'] == 1, 'Explicit review');
+  final names = (await member.run(read))['entries'] as List;
+  check(
+    names.length == 2 && names.every((r) => r['value'] == null),
+    'Names only after redistribution',
+  );
+  await edit('override $set 19 $entry $env');
+  // Simulate a delayed POST from a genuine Agent. Test the policy and
+  // withdrawal races with the original signed delivery, without re-signing.
+  final delayed = await Workload.login(
+    Uri.parse(config['issuer']),
+    Uri.parse(config['api']),
+    client,
+    config['agent_secret'],
+  );
+  final jobPath = '/v1/agents/sets/$set/$binding';
+  final parent = (await owner.run('grants $set') as List).single['id'];
+  final route = '$jobPath/redistribution/$parent';
+  Json? envelope;
+  try {
+    if (attestation.isEmpty) {
+      final work = await delayed.request('GET', jobPath) as Json;
+      final request = await delayed.request('GET', route) as Json;
+      request.remove('input');
+      envelope = (await deliver({
+        ...work,
+        'delivery': request,
+      }, purpose: mode))['delivery'];
+    }
+    final policy = await distribution.settings(project, env);
+    policy['rules']['sets'][set] = {'secret_updates': false};
+    await distribution.save(project, env, policy);
+    if (envelope != null)
+      await deny(delayed.request('POST', route, data: envelope), 409);
+    check(
+      (await run(2, mode: mode))['failed'] == 1,
+      'Policy change freezes the old delegation',
+    );
+    await deny(member.run(read), 409);
+    await owner.run('unshare $set $invite');
+    if (envelope != null)
+      await deny(delayed.request('POST', route, data: envelope));
+  } finally {
+    delayed.close();
+  }
+  check(
+    (await run(0, mode: mode))['refreshed'] == 0,
+    'Revoked grant stays retired',
+  );
+  await owner.run('agent-remove $set 20 $binding');
+  await run(1, mode: mode);
 }

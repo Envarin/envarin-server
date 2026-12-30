@@ -79,7 +79,7 @@ public class ReleaseResource {
         allow(Boolean.TRUE.equals(db.one("SELECT trust_allowed(?,?,?,?,?) AS ok",env,target,client,subject,pin).get("ok")));
         if (!db.rows("""
                 SELECT id FROM agent_job j WHERE set_id=? AND revision=? AND environment_id=?
-                  AND (NOT job_allowed(j) OR governance_proof IS NULL OR expires_at<=clock_timestamp() OR checked_at IS NULL OR checked_at<=clock_timestamp()-interval '7 days')
+                  AND j.packet->'context'->>13<>'redistribute' AND (NOT job_allowed(j) OR governance_proof IS NULL OR expires_at<=clock_timestamp() OR checked_at IS NULL OR checked_at<=clock_timestamp()-interval '7 days')
                 """,setId,set.revision(),env).isEmpty()) throw new ClientErrorException(409);
         db.rows("""
                 UPDATE config_release SET revoked_at=clock_timestamp()

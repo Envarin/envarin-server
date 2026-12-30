@@ -163,6 +163,19 @@ public class ProvisionResource {
         boolean holder=owner(i,a);
         if (!holder && !(a.membership().equals(i.get("recipient")) && a.device().equals(i.get("device"))))
             throw new ForbiddenException();
+        return evidence(i,id,holder);
+    }
+
+    // Only the verified binding code leaves this path. A workload never
+    // receives either party's membership, device evidence or provision.
+    String distributionCode(UUID id,UUID env,UUID ownerDevice) throws Exception {
+        var i=load(id);
+        if (!env.equals(i.get("environment_id")) || !ownerDevice.equals(i.get("owner_device"))
+                || !"active".equals(i.get("state")) || i.get("provision")==null) throw new ForbiddenException();
+        return evidence(i,id,false).code();
+    }
+
+    private Context evidence(Map<String,Object> i, UUID id, boolean holder) throws Exception {
         if (i.get("recipient")==null) throw new ClientErrorException(409);
         var owner=endpoint(i.get("owner"),i.get("owner_device"));
         var recipient=endpoint(i.get("recipient"),i.get("device"));

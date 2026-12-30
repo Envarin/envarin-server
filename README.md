@@ -106,6 +106,8 @@ Follow the [witness walkthrough](examples/lab/audit.md) to grant a separate obse
 
 Follow the [Agent walkthrough](examples/lab/agent.md) to check approval signatures and local checkpoints, validate published configurations, preview incoming contracts and refresh one CI authorization with a scoped Keycloak service account.
 
+The [redistribution mode](examples/lab/agent.md#unattended-redistribution) renews explicitly delegated shares using a separate customer-operated Agent. It uses the V19 schema, the existing Agent workload scope and signed policy-bound mandates.
+
 ## CI/CD schema submissions
 
 Follow the [pipeline walkthrough](examples/lab/pipeline.md) for a dedicated Keycloak service account, encrypted build submissions, compatibility checks, owner approval and deployment readiness. The lab includes a separate lab-schema service identity.

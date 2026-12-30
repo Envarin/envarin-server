@@ -271,12 +271,13 @@ def test(client, issuer, api, passwords, restart, sql, lease=None):
                             print("PASS  Signed controller waves, two admins, canary health, replay denial, automatic pause, role isolation and stale control rejection")
                             print("PASS  mTLS, signed CI baseline, measured OS promotion and retired baseline rejection")
                             print("PASS  Scheduled suspension and fresh proofs for CI, Agent and witness")
-                        for table in ("agent_job", "schema_pipeline", "schema_submission", "config_revision", "config_change", "administration_event"):
+                        for table in ("agent_job", "config_grant", "distribution_event", "schema_pipeline", "schema_submission", "config_revision", "config_change", "administration_event"):
                             counts = sql(f"""SELECT count(*), count(*) FILTER (WHERE row_to_json(t)::text ~
                                  'PIPELINE_FIXTURE|samplePipeline|fixture-pipeline') FROM {table} t""")
                             total, leaked = counts.split("|")
                             if int(total) == 0 or int(leaked) != 0:
                                 raise RuntimeError(f"Unexpected pipeline storage for {table}")
+                        print("PASS  Unattended grant renewal, offline catch-up, secret review, policy freeze and revocation")
                         print("PASS  No fixture names, schemas or values in agent, pipeline, revision, change or event rows")
                         peer.stdin.write("ok\n")
                         peer.stdin.flush()
