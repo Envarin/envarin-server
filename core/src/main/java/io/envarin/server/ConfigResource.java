@@ -9,6 +9,7 @@ import jakarta.transaction.Transactional;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.Response;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -276,6 +277,7 @@ public class ConfigResource {
         }
         var target = heads.get(id.toString());
         UUID supplier = pid==null ? null : (UUID)proposal(target,pid,actor).get("invitation");
+        if (pid!=null && publishing==null) requireUnsubmitted(pid);
         String source = pid==null ? "edit" : pid.toString();
         var body = ConfigPacket.parse(input,512*1024);
         var updates = body.path("updates");
@@ -295,6 +297,9 @@ public class ConfigResource {
             versions.put(field.getKey(),set.revision()+1);
         }
         var scope = body.get("scope").textValue();
+        if (supplier!=null) {
+            db.one("SELECT id FROM project_invite WHERE id=? AND environment_id=?",supplier,AdminDb.id(scope));
+        }
         var jobs = AgentResource.verify(db,project,actor.device(),author.fingerprint(),author.signing(),
                 body.get("agents"),versions,digests);
         String digest = ConfigPacket.verifyBatch(author.signing(),body.path("signature"),project,id,source,scope,parents,digests);
@@ -598,6 +603,7 @@ public class ConfigResource {
         var c=packet.context();
         allow(c.get(7).equals("config") || c.get(7).equals("secret"));
         var grant=live(set,invite,c.get(7)+".write");
+        current(!"review".equals(grant.get("review")));
         current(grant.get("id").toString().equals(c.get(6)) && grant.get("rights").equals(c.get(5)));
         var proposal=AdminDb.id(c.get(8));
         db.update("INSERT INTO config_proposal(id,grant_id,kind,packet) VALUES (?,?,?,?::jsonb) ON CONFLICT DO NOTHING",
@@ -606,12 +612,44 @@ public class ConfigResource {
         return reply(Map.of("proposal",proposal,"status","pending"));
     }
 
+    // The set lock serializes owner decisions. Only the original change can
+    // proceed to publication while a review is outstanding.
+    private void requireUnsubmitted(UUID proposal) throws SQLException {
+        current(db.rows("SELECT id FROM config_change WHERE proposal=? AND state='pending'",proposal).isEmpty());
+    }
+
+    // Status only. A writer may have no read permission, even on their own
+    // replacement. Do not return packets, reviewer identities or notes.
+    @GET @Path("sent/{invite}")
+    public Response sent(@PathParam("invite") UUID invite) throws Exception {
+        var ctx=invitations.context(invite,db.actor(selected));
+        allow(!ctx.holder() && "active".equals(ctx.state()));
+        return reply(db.rows("""
+                SELECT p.id,p.kind,p.created_at::text AS created,g.set_id,g.revision,
+                    CASE WHEN p.state<>'pending' THEN p.state
+                         WHEN g.revoked_at IS NOT NULL OR g.revision<>s.head THEN 'stale'
+                         WHEN EXISTS (SELECT FROM config_change c WHERE c.proposal=p.id AND c.state='pending')
+                            THEN 'review'
+                         ELSE 'pending' END AS status
+                FROM config_proposal p JOIN config_grant g ON g.id=p.grant_id
+                JOIN config_set s ON s.id=g.set_id JOIN project_invite i ON i.id=g.invitation
+                JOIN project_environment e ON e.id=i.environment_id
+                WHERE g.invitation=? AND e.project_id=s.project_id AND e.owner_device=s.holder
+                ORDER BY p.created_at DESC,p.id LIMIT 100
+                """,invite));
+    }
+
     @GET @Path("{set}/proposals")
     public Response pending(@PathParam("set") UUID id) throws Exception {
         var set=owned(id,db.actor(selected));
         return reply(db.rows("""
-                SELECT p.id,p.kind,g.invitation,g.revision,g.revision<>? OR g.revoked_at IS NOT NULL AS stale
+                SELECT p.id,p.kind,p.grant_id,p.created_at::text AS created,g.invitation,g.revision,i.environment_id,
+                    g.revision<>? OR g.revoked_at IS NOT NULL OR i.state<>'active'
+                        OR i.expires_at<=clock_timestamp() OR NOT invite_allowed(i) AS stale,
+                    (SELECT c.id FROM config_change c WHERE c.proposal=p.id AND c.state='pending'
+                        ORDER BY c.created_at DESC LIMIT 1) AS change_id
                 FROM config_proposal p JOIN config_grant g ON g.id=p.grant_id
+                JOIN project_invite i ON i.id=g.invitation
                 WHERE g.set_id=? AND p.state='pending' ORDER BY p.created_at
                 """,set.revision(),id));
     }
@@ -644,6 +682,7 @@ public class ConfigResource {
     public void reject(@PathParam("set") UUID id,@PathParam("proposal") UUID pid) throws Exception {
         var actor=db.actor(selected);
         owned(id,actor);
+        requireUnsubmitted(pid);
         db.update("""
                 UPDATE config_proposal p SET state='rejected' FROM config_grant g
                 WHERE p.grant_id=g.id AND g.set_id=? AND p.id=? AND p.state='pending'

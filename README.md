@@ -95,7 +95,16 @@ The [recovery guide](recovery/README.md) covers encrypted PostgreSQL backups, in
 
 Follow the [configuration walkthrough](examples/lab/configuration.md) after provisioning a device. The [sets API](core/src/main/java/io/envarin/server/ConfigResource.java) checks the selected relationship and active device for each request. The [packet verifier](core/src/main/java/io/envarin/server/ConfigPacket.java) checks both signatures before storing data. [Flyway V4](migrations/V4__configuration_sets.sql) adds encrypted revisions, scoped grants and proposed replacements. The lab runtime role can append revisions and update the set head, grant revocation and proposal status.
 
-A fresh share is required after each revision. The server sees rights, proposal kind, timing, sizes and routing metadata. The owner client resolves configuration inheritance and validates proposed entry changes locally. The automated lab exercises the full workflow and checks configuration and event rows for synthetic plaintext markers.
+The publishing client automatically renews eligible following shares after each published revision. Manual shares require reissue and pinned shares keep their selected revision. The server sees rights, proposal kind, timing, sizes and routing metadata. The owner client resolves configuration inheritance and validates proposed entry changes locally. The automated lab exercises the full workflow and checks configuration and event rows for synthetic plaintext markers.
+
+### Supplier proposals in Flutter
+
+The connected client uses the existing encrypted replacement protocol. The matching API uses schema V23 without a new migration. A write permission covers a kind within a set and environment. Use a separate set to isolate a single allowed entry.
+
+- `GET /v1/sets/sent/{invite}` returns the latest 100 proposal statuses for the active recipient relationship and device. It returns routing metadata without encrypted views, replacement content, reviewer names or notes.
+- `GET /v1/sets/{set}/proposals` lists pending proposals for the holder, including the grant, environment, stale flag and any pending change ID. Inspection verifies the current invitation and grant. The owner client verifies the signed proposal locally.
+- `PUT /v1/sets/{set}/proposals/{proposal}` submits the signed affected revisions. The server checks the supplier environment and grant again and evaluates publication rules excluding the proposer and owner from review. A pending review blocks another application or direct rejection of that proposal. Only publication advances the revision and triggers automatic grant renewal.
+- Run `python3 examples/lab/flutter_check.py ../envarin` to exercise this workflow with disposable accounts.
 
 ## Shared sets and individual references
 
