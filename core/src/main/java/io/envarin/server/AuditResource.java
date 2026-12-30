@@ -203,6 +203,16 @@ public class AuditResource {
     @GET @Path("events/{after}/{through}")
     public Response page(@PathParam("after") long after,@PathParam("through") long through) throws Exception {
         reader();
+        return frames(after,through);
+    }
+
+    @GET @Path("history/{after}/{through}")
+    public Response history(@PathParam("after") long after,@PathParam("through") long through) throws Exception {
+        owner();
+        return frames(after,through);
+    }
+
+    private Response frames(long after,long through) throws Exception {
         var tip=head();
         long height=(long)tip.get("height");
         if (after<0 || through<0 || through>height || (after>0 && after>=through))

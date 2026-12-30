@@ -15,6 +15,46 @@ import run
 ORIGIN = "http://127.0.0.1:8148"
 
 
+def deployment_checks(peer, line, issuer, api, passwords):
+    # The Flutter session receives just the public key. An independent process
+    # consumes a real exported packet, including the normal online checks.
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = client / "target/release/envarin-device"
+        worker = Path(tmp) / "cli"
+        directory = Path(tmp) / "workload"
+        unlock = secrets.token_urlsafe(24)
+        membership.vault(binary, directory, secrets.token_urlsafe(24), unlock)
+        request_data = {"op":"config","operation":{"type":"deploy","request":{"action":"key"}}}
+        key = sp.run([binary, "vault", "member", "project", directory, "laptop"],
+                     input=unlock+"\n"+json.dumps(request_data)+"\n", text=True, capture_output=True, check=True)
+        print(json.dumps(json.loads(key.stdout)["ok"]), file=peer.stdin, flush=True)
+        release = json.loads(line())
+        bundle = Path(tmp) / "release.envarin"
+        bundle.write_text(release["bundle"])
+        sp.run(["dart","compile","exe","apps/cli/bin/envarin.dart","-o",worker],cwd=client,check=True)
+        def consume(action, expected, value):
+            proc = sp.run([worker,"workload",action,directory,"laptop",issuer,api,"lab-deployer",
+                           release["id"],release["receipt"],"d2060011-21ca-4fd7-8cb8-51d492a97a8c",
+                           "--bundle",bundle],
+                          env={"ENVARIN_POC_DEVICE":str(binary),"PRIVATE_INPUT":value},
+                          input=unlock+"\n"+passwords["LAB_DEPLOYER_SECRET"]+"\n",
+                          capture_output=True,text=True,timeout=30)
+            if proc.returncode != expected:
+                raise RuntimeError("Unexpected release consumer result")
+        consume("check",0,"synthetic-workload-marker")
+        consume("check",2,"changed")
+        altered = json.loads(release["bundle"])
+        altered["context"][7] = "changed"
+        bundle.write_text(json.dumps(altered))
+        consume("fetch",1,"")
+        bundle.write_text(release["bundle"])
+        print("OBSERVED",file=peer.stdin,flush=True)
+        if line()!="REPLACED":
+            raise RuntimeError("Expected superseded packet")
+        consume("fetch",1,"")
+        print("INACTIVE",file=peer.stdin,flush=True)
+
+
 def agent_checks(peer, line, issuer, api, passwords):
     # The Flutter owner only receives the workload public key. Keep all
     # credentials and the actual Agent on this side of the process boundary.
@@ -49,6 +89,30 @@ def agent_checks(peer, line, issuer, api, passwords):
                     raise RuntimeError("Missing grant delivery")
                 print("DELIVERED",file=peer.stdin,flush=True)
         print("STOPPED",file=peer.stdin,flush=True)
+        audit = json.loads(line())
+        witness = Path(tmp) / "witness"
+        password = secrets.token_urlsafe(24)
+        membership.vault(binary, witness, secrets.token_urlsafe(24), password)
+        scope = [witness, "laptop", issuer, api, "lab-witness", audit["project"]]
+        for verb in ["witness-init", "witness-once"]:
+            init = verb == "witness-init"
+            anchor = [str(audit["head"]["height"]), audit["head"]["root"]] if init else []
+            result = sp.run([worker,verb,*scope,*anchor],env={**os.environ,"ENVARIN_POC_DEVICE":str(binary)},
+                            input=password+"\n"+("" if init else passwords["LAB_WITNESS_SECRET"]+"\n"),
+                            text=True,capture_output=True,timeout=40,check=True)
+        receipt = json.loads(result.stdout)
+        package = Path(tmp) / "snapshot.jsonl"
+        print(json.dumps({"path":str(witness / receipt["archive"]), "pin":receipt["pin"], "package":str(package)}),
+              file=peer.stdin,flush=True)
+        owner_pin = line()
+        # The auditor needs no server, passwords, vault or account session.
+        for pin, expected in [(owner_pin, 0), (receipt["pin"], 2)]:
+            offline = sp.run([worker, "audit-package", audit["project"], package, pin, receipt["pin"]],
+                             env={"ENVARIN_POC_DEVICE":str(binary)}, text=True, capture_output=True, timeout=30)
+            if offline.returncode != expected:
+                raise RuntimeError("Unexpected package verification status")
+            if expected == 0 and json.loads(offline.stdout)["witnessed"] != receipt["head"]["height"]:
+                raise RuntimeError("Incorrect witness coverage")
 
 
 def test(issuer, api, passwords):
@@ -80,12 +144,15 @@ def test(issuer, api, passwords):
             print(fragment, file=peer.stdin, flush=True)
             for role in ("partner", "member"):
                 membership.authorize(issuer, line(), passwords[f"LAB_{role.upper()}_PASSWORD"], f"lab-{role}")
+            if line()!="WORKLOAD":
+                raise RuntimeError("Missing workload enrollment request")
+            deployment_checks(peer,line,issuer,api,passwords)
             if line()!="AGENT":
                 raise RuntimeError("Missing Flutter enrollment request")
             agent_checks(peer,line,issuer,api,passwords)
             if line() != "PASS" or peer.wait(timeout=15):
                 raise RuntimeError("Client integration failed")
-            print("PASS  Flutter PKCE, enrollment, encrypted revisions, independent verification, change review, approval, publication, history, comparison, governed rollback, live and pinned references, delegation, signed health and revocation")
+            print("PASS  Flutter PKCE, enrollment, encrypted revisions, independent verification, change review, approval, publication, history, comparison, governed rollback, live and pinned references, schema layers, strict readiness, workload enrollment, encrypted bundles, signed runtime checks, delegation, signed health, revocation, project audit replay, witness coverage and signed evidence packages")
         finally:
             if peer.poll() is None:
                 peer.kill()
@@ -95,6 +162,7 @@ if __name__ == "__main__":
     client = Path(sys.argv[1]).resolve()
     sp.run(["cargo","build","--locked","--release","--bin","envarin-device","-p","envarin-core"],cwd=client,check=True)
     sp.run(["dart","pub","get","--enforce-lockfile"],cwd=client / "apps/agent",check=True)
+    sp.run(["dart","pub","get","--enforce-lockfile"],cwd=client / "apps/cli",check=True)
     with tempfile.TemporaryDirectory() as tmp:
         run.SECRETS["LAB_REALM_FILE"] = run.ui_realm(tmp, ORIGIN)
         run.run(client, False, workspace=True, ui_origin=ORIGIN, on_workspace=test)

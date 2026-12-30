@@ -50,6 +50,18 @@ releases SET
 
 Save the RELEASE and RECEIPT printed by the owner CLI. Provide both to the workload over the trusted channel. The receipt pins the encrypted release to the owner's signature and the target. An edit invalidates all existing releases of that set. Publishing again for the same set, environment and target replaces its previous release. The lab enforces a 24-hour expiry.
 
+## Publish from Flutter
+
+Alternatively start the connected lab using `python3 examples/lab/flutter_workspace.py --client ../envarin --macos --workload` from the server checkout. The private terminal shows the issuer, API origin and path to a temporary owner-only file containing the disposable lab-deployer secret. The launcher removes the file at shutdown. Set up an owner project with an environment, set and synthetic input. Open **Deployments** and choose the environment. Enroll the operator's public file using the client, subject and independent pin above. Save the owner profile for reuse. Publish and preserve the release ID and receipt. Download the encrypted bundle separately.
+
+From the client checkout, an authorized workload can use the exported file with the same service account and independent receipt.
+
+```sh
+./scripts/workload.sh check .poc/machine runner ISSUER API lab-deployer RELEASE RECEIPT INSTANCE --bundle RELEASE_FILE
+```
+
+Return to **Verify release** to inspect the signed observation. Replace or withdraw the release and try the same file again. The supported CLI should refuse it. The [connected test](flutter_check.py) drives separate owner and workload processes and checks a match, mismatch, modified file and superseded release.
+
 ## Retrieve, launch and observe
 
 Replace ISSUER and API with the two URLs printed by the workspace. Its private temporary file holds the lab-deployer Keycloak secret. Use the device password followed by that secret at the hidden prompts. Automation can instead supply them on separate lines through private stdin. Keep them out of arguments, application environments and build logs.

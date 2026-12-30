@@ -22,10 +22,19 @@ class Static(SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+def workload_file(directory, secret):
+    path = Path(directory) / "lab-deployer.secret"
+    with path.open("x") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(secret + "\n")
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", type=Path, required=True)
     parser.add_argument("--macos", action="store_true", help="Also build the local macOS app")
+    parser.add_argument("--workload", action="store_true", help="Provide a private temporary lab-deployer credential file for the workload CLI")
     parser.add_argument("--check", action="store_true", help="Exercise the build and stop without displaying passwords")
     args = parser.parse_args()
     if not args.check and not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -58,6 +67,10 @@ def main():
                 print("Use only test data. These accounts and this database are temporary.")
                 for role in ("owner", "partner", "member"):
                     print("lab-" + role, passwords["LAB_" + role.upper() + "_PASSWORD"])
+                if args.workload:
+                    print("Workload issuer", issuer)
+                    print("Workload API", api)
+                    print("Temporary lab-deployer client secret file", workload_file(tmp, passwords["LAB_DEPLOYER_SECRET"]))
                 input("Press Return here to stop the workspace and remove the disposable database. ")
             finally:
                 server.shutdown()

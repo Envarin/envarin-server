@@ -28,6 +28,19 @@ Keep the reader ID. Transfer the height and root through an independent channel.
 
 The init command prompts for the device password. Observation requires that password and the lab-witness secret. Offline verification requires neither. Preserve a verified copy outside the witness host. Make a change, repeat the observation and append the previous archive and its pin to the verification command to check continuity. Use `witness-watch` in place of `witness-once` for repeated scans. Use `witness-revoke PROJECT READER` in the owner CLI to stop API access.
 
+## Connected owner dashboard
+
+The Flutter **Audit & compliance** page reads the project head and current reader assignments under the selected owner relationship. GET `/v1/audit/{project}/history/{after}/{through}` uses the same bounded metadata projection as the witness stream. It requires project ownership on each page. The customer witness still needs its own service authorization for `events` and `pulse`. No witness credential, archive, signing key or downloaded package is submitted to the history endpoint.
+
+Run the connected check from the server checkout after building Quarkus.
+
+```sh
+./mvnw -q verify
+python3 -B examples/lab/flutter_check.py ../envarin
+```
+
+The check denies a non-owner access to history and denies an interactive owner access to the witness feed. It creates a separate witness vault, observes a real multi-page stream, compares the receipt locally, rejects a bad pin and changed package, verifies an exported package offline and confirms that reader revocation leaves the earlier checkpoint valid. The revocation itself is outside that checkpoint.
+
 ## What is committed
 
 [Migration V10](../../migrations/V10__project_audit.sql) backfills existing project events in source sequence order and installs a transactional insert trigger. The trigger serializes positions per project, links to the original event, and advances the project head. Unknown event types abort the transaction until explicitly scoped. The migration can only anchor evidence present at upgrade time.

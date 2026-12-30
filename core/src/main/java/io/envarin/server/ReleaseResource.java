@@ -98,7 +98,8 @@ public class ReleaseResource {
     public Response list(@PathParam("set") UUID setId) throws Exception {
         var set = sets.owned(setId, db.actor(selected));
         return reply(db.rows("""
-                SELECT id,environment_id,target_id,revision,client_id,expires_at::text AS expires,
+                SELECT id,environment_id,target_id,revision,client_id,subject,packet->'context'->>5 AS pin,
+                    created_at::text AS created,expires_at::text AS expires,revoked_at IS NOT NULL AS withdrawn,
                     coalesce(packet->'context'->>11,'unavailable') AS readiness,
                     revision=? AND revoked_at IS NULL AND expires_at>clock_timestamp()
                         AND service_allowed(r.environment_id,r.issuer,r.subject,r.client_id)
@@ -161,6 +162,18 @@ public class ReleaseResource {
         trust.check(id,row,"fetch",ticket);
         db.event(null, "release-retrieved", id);
         return reply(material(row));
+    }
+
+    /** A local bundle replaces only the packet download. Keep the same live
+     * authorization, attestation and audit requirements as a normal fetch. */
+    @GET @Path("{release}/contacts")
+    public Response contacts(@PathParam("release") UUID id) throws Exception {
+        var row = live(id);
+        trust.check(id,row,"fetch",ticket);
+        var release = material(row);
+        db.event(null,"release-retrieved",id);
+        return reply(Map.of("owner",release.get("owner"),"workload",release.get("workload"),
+                "receipt",row.get("receipt")));
     }
 
     @POST @Path("{release}/challenges/{instance}/{mode}")

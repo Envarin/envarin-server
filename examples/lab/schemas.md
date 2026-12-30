@@ -9,7 +9,15 @@ python3 examples/lab/run.py --client ../envarin
 
 The test drives the connected CLI through a real owner session. It checks an unauthorized import, conflicting constraints, missing credentials, a blocked export, a shared input change, a validated workload release, a tampered decision, stale publication and rollback. The lab checks database rows for synthetic plaintext markers.
 
-## Try it manually
+## Check the connected Flutter workspace
+
+Run `python3 examples/lab/flutter_workspace.py --client ../envarin --macos` from the server checkout. On the owner device create a test project, a Production environment and one set. Add `POOL_SIZE` with the base value `51`. Use the three files below in the **Schemas** page, one per layer. Preview and submit each in turn.
+
+The Production check should flag the environment maximum and the missing repository secret. In **Configuration**, add a synthetic Production secret of at least eight characters for `SERVICE_TOKEN` and change the Production pool size to `50`. Recheck readiness. Enable strict validation under **Environment**, publish and verify that a change back to `51` is refused. Select the earlier blocked revision to compare its historical result.
+
+The [connected test](flutter_check.py) covers cross-environment checks, conflicting policies, stale submissions, strict enforcement, approval and removal. This uses the existing encrypted batch endpoint and V20 database.
+
+## Try it manually with the CLI
 
 Follow [administration setup](administration.md) through recipient provisioning. Keep the owner session on the same device. Use a fresh project with immediate publication. Replace PROJECT, SET, ENV and ENTRY with their UUIDs or entry ID. Save these three files in the CLI working directory.
 
