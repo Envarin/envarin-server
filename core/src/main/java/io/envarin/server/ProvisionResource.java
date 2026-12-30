@@ -83,11 +83,15 @@ public class ProvisionResource {
                         SELECT 1 FROM change_reviewer r WHERE r.invitation=i.id AND r.removed_at IS NULL
                     ) AS reviewer,
                     CASE WHEN o.membership_id=? THEN e.owner_device=? ELSE i.device IS NULL OR i.device=? END AS usable,
-                    i.expires_at<clock_timestamp() AS expired,o.membership_id=? AS outgoing
+                    floor(extract(epoch FROM i.accept_until))::bigint AS accept_until, i.access_days,
+                    floor(extract(epoch FROM i.expires_at))::bigint AS expires,
+                    floor(extract(epoch FROM least(person.expires_at,holder.expires_at)))::bigint AS membership_limit,
+                    i.expires_at<=clock_timestamp() AS expired,o.membership_id=? AS outgoing
                 FROM project_invite i JOIN project_environment e ON e.id=i.environment_id
                 JOIN project p ON p.id=e.project_id JOIN organization_owner o ON o.organization_id=p.organization_id
                 JOIN membership m ON m.id=?
                 JOIN organization org_owner ON org_owner.id=p.organization_id
+                JOIN membership holder ON holder.id=o.membership_id
                 LEFT JOIN organization ON organization.id=i.organization_id
                 LEFT JOIN membership person ON person.id=i.recipient
                 LEFT JOIN member_device device ON device.id=i.device AND device.membership_id=person.id
@@ -142,7 +146,7 @@ public class ProvisionResource {
         match(i,endpoint(a.membership(),a.device()));
         db.update("""
                 UPDATE project_invite SET recipient=?,device=?,state='accepted'
-                WHERE id=? AND state='invited'
+                WHERE id=? AND state='invited' AND expires_at>clock_timestamp() AND (accept_until IS NULL OR accept_until>clock_timestamp())
                 """,a.membership(),a.device(),id);
         db.event(a,"accept",id);
     }

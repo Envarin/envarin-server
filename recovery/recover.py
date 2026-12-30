@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline PostgreSQL backup and recovery for Envarin schema V22. Connection settings come from libpq."""
+"""Offline PostgreSQL backup and recovery for Envarin schema V23. Connection settings come from libpq."""
 import argparse
 import getpass
 import hashlib
@@ -291,9 +291,11 @@ def restore(execute, state, streams, *, exercise=False):
     tables = TABLES + TRANSIENT
     query = ["BEGIN;", SETTINGS, "LOCK TABLE " + ",".join(tables) + " IN ACCESS EXCLUSIVE MODE;"]
     empty = " OR ".join(f"EXISTS (SELECT FROM {table})" for table in tables)
-    query.append(f"""DO $$ BEGIN IF {empty} OR ({SCHEMA}) IS DISTINCT FROM
+    query.append(f"""DO $$ BEGIN IF {empty} OR NOT EXISTS (
+        SELECT FROM pg_trigger WHERE tgrelid='project_invite'::regclass
+        AND tgname='project_invite_lifetime' AND tgenabled IN ('O','A')) OR ({SCHEMA}) IS DISTINCT FROM
         ARRAY[{','.join(repr(t) for t in sorted(tables))}]::text[] THEN
-        RAISE EXCEPTION 'Need empty v22 target'; END IF; END $$;
+        RAISE EXCEPTION 'Need empty v23 target'; END IF; END $$;
         ALTER TABLE administration_event DISABLE TRIGGER project_audit;
         ALTER TABLE workload_trust DISABLE TRIGGER trust_guard;""")
     guarded = ("project_invite", "config_grant", "change_reviewer", "config_release", "schema_pipeline", "agent_job")
@@ -317,6 +319,12 @@ def restore(execute, state, streams, *, exercise=False):
     # evidence, inside the transaction. An exception aborts the entire restore.
     for table in TABLES:
         expected = literal(encode(sorted(state[table])))
+        if table == "project_invite":
+            # V19–22 archives predate the optional terms. Normalize missing
+            # fields to NULL without extending any historical deadline.
+            expected = f"""(SELECT coalesce(jsonb_agg(row_text ORDER BY row_text COLLATE "C"),'[]')
+                FROM (SELECT ('{{"accept_until":null,"access_days":null}}'::jsonb || value::jsonb)::text row_text
+                    FROM jsonb_array_elements_text({expected})) migrated)"""
         query.append(f"""DO $$ BEGIN IF (SELECT coalesce(jsonb_agg(to_jsonb(t)::text
             ORDER BY to_jsonb(t)::text COLLATE "C"),'[]') FROM {table} t) IS DISTINCT FROM {expected}
             THEN RAISE EXCEPTION 'Row mismatch'; END IF; END $$;""")

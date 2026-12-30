@@ -1,6 +1,6 @@
 # Managed backup and threshold recovery
 
-The experimental [manager](managed.py) uses the matching Rust device from the client checkout. Run it from the server root. Read the [database preparation and trust boundaries](README.md) first. Use synthetic data, PostgreSQL 17 and the V22 application schema. A V19 chain continues through V22 because verification telemetry, Agent check-ins, rotation reports and pending requests are transient. Earlier schemas require a fresh chain. Version 1 archives retain their existing single-device workflow. Start a new version 2 chain to enable threshold custody.
+The experimental [manager](managed.py) uses the matching Rust device from the client checkout. Run it from the server root. Read the [database preparation and trust boundaries](README.md) first. Use synthetic data, PostgreSQL 17 and the V23 application schema. A V19 chain continues through V23. Older invitations keep their effective expiry and the new optional terms default to null. Verification telemetry, Agent check-ins, rotation reports and pending requests are transient. Earlier schemas require a fresh chain. Version 1 archives retain their existing single-device workflow. Start a new version 2 chain to enable threshold custody.
 
 ## Provision independent roles
 

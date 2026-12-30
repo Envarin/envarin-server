@@ -24,6 +24,17 @@ public class AdminResource {
     @Inject JsonWebToken token;
     @HeaderParam("X-Envarin-Relationship") List<String> selected;
 
+    @org.eclipse.microprofile.config.inject.ConfigProperty(name="envarin.membership-days",defaultValue="30")
+    int membershipDays;
+
+    public record ProjectInvite(String subject, UUID organization, Integer acceptHours, Integer accessDays) {
+        boolean valid() {
+            return (acceptHours==null && accessDays==null) ||
+                (acceptHours!=null && accessDays!=null && acceptHours>=1 && acceptHours<=720
+                    && accessDays>=1 && accessDays<=3650);
+        }
+    }
+
     public record NewIdentity(String name, String rootPin) {}
     public record Invite(String subject, UUID organization) {}
     public record Label(String name) {}
@@ -43,11 +54,12 @@ public class AdminResource {
         if (input==null || input.rootPin()==null || !input.rootPin().matches("[A-Za-z0-9+/]{43}=")
                 || !Base64.getEncoder().encodeToString(Base64.getDecoder().decode(input.rootPin())).equals(input.rootPin()))
             throw new BadRequestException();
+        if (membershipDays<1 || membershipDays>3650) throw new IllegalStateException();
         UUID membership=UUID.randomUUID();
         db.update("""
                 INSERT INTO membership(id,issuer,subject,organization_id,display_name,root_pin,expires_at)
-                VALUES (?,?,?,?,?,?,now()+interval '30 days') ON CONFLICT DO NOTHING
-                """,membership,token.getIssuer(),token.getSubject(),organization,name(input.name()),input.rootPin());
+                VALUES (?,?,?,?,?,?,now()+?*interval '24 hours') ON CONFLICT DO NOTHING
+                """,membership,token.getIssuer(),token.getSubject(),organization,name(input.name()),input.rootPin(),membershipDays);
         db.event(null,"register",membership);
         return membership;
     }
@@ -242,9 +254,9 @@ public class AdminResource {
     }
 
     @POST @Path("environments/{env}/invitations") @Consumes(APPLICATION_JSON)
-    public Object invite(@PathParam("env") UUID env,Invite input) throws SQLException {
+    public Object invite(@PathParam("env") UUID env,ProjectInvite input) throws SQLException {
         var actor=db.actor(selected);
-        if (input==null || account().equals(id(input.subject()))) throw new BadRequestException();
+        if (input==null || !input.valid() || account().equals(id(input.subject()))) throw new BadRequestException();
         db.one("""
                 SELECT e.id FROM project_environment e JOIN project p ON e.project_id=p.id
                 JOIN organization_owner o USING(organization_id)
@@ -254,8 +266,10 @@ public class AdminResource {
         if (input.organization()!=null) db.one("SELECT id FROM organization WHERE id=? AND suspended_at IS NULL",input.organization());
         UUID invite=UUID.randomUUID();
         db.update("""
-                INSERT INTO project_invite(id,environment_id,issuer,subject,organization_id) VALUES (?,?,?,?,?)
-                """,invite,env,token.getIssuer(),id(input.subject()),input.organization());
+                INSERT INTO project_invite(id,environment_id,issuer,subject,organization_id,expires_at,accept_until,access_days)
+                VALUES (?,?,?,?,?,now()+coalesce(?::int,24)*interval '1 hour',now()+?::int*interval '1 hour',?)
+                """,invite,env,token.getIssuer(),id(input.subject()),input.organization(),
+                input.acceptHours(),input.acceptHours(),input.accessDays());
         db.event(actor,"invite",invite);
         return Map.of("id",invite);
     }

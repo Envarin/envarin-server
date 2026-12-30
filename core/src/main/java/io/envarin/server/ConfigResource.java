@@ -503,7 +503,8 @@ public class ConfigResource {
         var context = invitations.context(invite, actor);
         allow(!context.holder() && context.state().equals("active"));
         return reply(db.rows("""
-                SELECT g.id,g.set_id,g.revision,g.rights,g.revision<>s.head AND
+                SELECT g.id,g.set_id,g.revision,g.rights,g.revision<>s.head AS historical,
+                    coalesce(d.packet->'context'->>12='review',false) AS pending,g.revision<>s.head AND
                     (d.packet->'context'->>11 IS DISTINCT FROM 'pinned') AS stale,
                     coalesce(d.packet->'context'->>11,'manual') AS mode
                 FROM config_grant g JOIN config_set s ON s.id=g.set_id
@@ -555,6 +556,25 @@ public class ConfigResource {
         allow(permission.equals("read") ? rights.stream().anyMatch(r->r.endsWith(".read")||r.equals("secret.name"))
                 : rights.contains(permission));
         return row;
+    }
+
+    // Authenticate both current projections under the same relationship and
+    // set lock. The server sees neither their names nor comparison results.
+    @GET @Path("{set}/compare/{left}/{right}")
+    public Response compare(@PathParam("set") UUID id,@PathParam("left") UUID left,
+                            @PathParam("right") UUID right) throws Exception {
+        var actor=db.actor(selected);
+        var set=lock(id);
+        allow(!left.equals(right));
+        var views=JSON.createArrayNode();
+        for (var invite:List.of(left,right)) {
+            access(set,invite,actor,false);
+            var row=live(set,invite,"read");
+            current((int)row.get("revision")==set.revision() && !"review".equals(row.get("review")));
+            views.add(JSON.readTree((String)row.get("view")));
+        }
+        db.event(actor,"config-read",id);
+        return reply(views);
     }
 
     @GET @Path("{set}/grants/{invite}/{operation:read|export|config[.]write|secret[.]write}")

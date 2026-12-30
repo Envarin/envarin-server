@@ -76,6 +76,17 @@ After running `python3 scripts/test_workspace.py` from the client repository, ru
 
 The connected workspace lists invitation routing IDs and device eligibility via `GET /v1/access`. An active recipient can list grant metadata for the selected relationship and device via `GET /v1/sets/received/{invite}`. The response contains set and grant IDs, revision, rights and stale status. Fetching the encrypted view still requires the audited `GET /v1/sets/{set}/grants/{invite}/read` request.
 
+### Invitation terms and shared comparisons
+
+Apply [V23](migrations/V23__invitation_lifetimes.sql) after V22 before upgrading the API and recovery tools. The application role needs its existing table access on `project_invite` including insert access to the new columns.
+
+- `POST /v1/admin/environments/{env}/invitations` accepts both `acceptHours` (1–720) and `accessDays` (1–3650). The invitation must be accepted before its deadline. Acceptance starts the separate access term in 24-hour days. Existing requests omitting both keep the single 24-hour deadline. Existing records stay unchanged. Set `ENVARIN_MEMBERSHIP_DAYS` (1–3650, default 30) for newly registered memberships. The first expiring membership or invitation limits access. Revocation and suspension still take effect independently.
+- `GET /v1/access` returns `accept_until`, `access_days`, `expires` and `membership_limit`. Timestamps are epoch seconds. The latter two fields describe the invitation deadline in its current state and the earliest known membership cutoff. Renew by issuing a replacement invitation and verifying the device again.
+- `GET /v1/sets/received/{invite}` includes `historical` and `pending`. `GET /v1/sets/{set}/compare/{left}/{right}` checks both invitations under one selected relationship and device, returning two encrypted current views under the set lock. A historical pin or withheld entry prevents comparison. The client checks signed grant IDs, revision, rights and device bindings before local comparison. `secret.compare` requires `secret.name` and is separate from `secret.read`. It never authorizes an export.
+- The connected client submits imports through ordinary signed revision batches. A successful export handoff reports metadata through the existing exports endpoint. A browser receipt records a download request. It cannot establish persistence or runtime deployment.
+
+Run `python3 -B examples/lab/invitation_lifetimes.py` from the server checkout for a disposable PostgreSQL test of the V22 upgrade, legacy restoration and accepted V23 deadlines.
+
 ## Backup and secure restoration
 
 The [recovery guide](recovery/README.md) covers encrypted PostgreSQL backups, incremental recovery checkpoints, independent rollback detection and an isolated restore drill. The [managed workflow](recovery/managed.md) adds threshold approvals, scheduled captures, periodic exercises and authorized expiration of closed backup chains. [Backup key rotation](recovery/managed.md#rotate-backup-keys) covers custodian changes, compromised devices and verified suite migration. The full lab exercises both recovery paths with synthetic data.
