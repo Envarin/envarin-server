@@ -6,7 +6,7 @@ Envarin continues to authorize the Keycloak issuer, service account subject UUID
 
 This proof of concept targets Keycloak 26.8.1 with the `client-auth-federated` feature enabled. It uses a dedicated OpenID Connect identity provider for each external issuer. Review the [server administration guide](https://www.keycloak.org/docs/26.8.0/server_admin/) before applying a configuration. Use a disposable realm first. The tool writes a new file, never updates a running realm and refuses to overwrite an existing output.
 
-1. Copy [example.json](example.json) into a private directory. Set `audience` to the canonical HTTPS URL of the receiving Keycloak realm. Match the CI runner profile and the Kubernetes projection exactly.
+1. In the Flutter owner workspace, open **Workload identities**, add the Kubernetes and GitHub mappings and export the combined plan into a private directory. You can also start from [example.json](example.json). Keep the realm export separate from this plan and never open the realm in Flutter. Set `audience` to the canonical HTTPS URL of the receiving Keycloak realm. Match the CI runner profile and the Kubernetes projection exactly.
 2. Use trusted Kubernetes issuer and JWKS URLs accessible from Keycloak. Use the exact service account namespace and name. The identity provider permits reuse within a 600-second lifetime to support projected tokens across Agent polls. A copied bearer token can be replayed within this window. This OIDC path verifies signatures offline and does not check pod deletion through TokenReview. Vault uses its own [Kubernetes login](https://developer.hashicorp.com/vault/api-docs/auth/kubernetes) and independent audience.
 3. For GitHub.com use the exact subject from the approved workload's [OIDC configuration](https://docs.github.com/en/actions/reference/security/oidc). Repository subjects can include immutable IDs, an environment or a branch. Restrict changes to the trusted workflow and enforce protected environment and branch rules. Other jobs with the same subject can authenticate as that client. The helper uses the [GitHub issuer's published JWKS URL](https://token.actions.githubusercontent.com/.well-known/openid-configuration) and disables assertion reuse.
 4. Map only dedicated service clients with the intended scopes. Do not mix the GitHub schema role with a deployment or rotation role. The helper preserves the client and service user identities, replaces their client-secret authentication with `federated-jwt` and sets a 120-second access token lifetime. It rejects duplicate mappings, wildcard subjects and interactive clients. Review other existing realm settings before import.
@@ -28,6 +28,7 @@ export ENVARIN_VAULT_BINARY=/absolute/path/to/vault
 python3 examples/lab/federation_test.py --client ../envarin
 ./mvnw verify
 python3 examples/lab/run.py --client ../envarin --workload-identity
+python3 examples/lab/flutter_check.py ../envarin --workload-identity
 ```
 
 The [federation test](../examples/lab/federation_test.py) provisions a loopback Kubernetes API and disposable Keycloak realm. It exercises real service account TokenRequests, a local signing fixture for the GitHub issuer, and the Dart login path. It checks audience, wrong subject, wrong signature, expiry, client mismatch and replay. It uses pinned fixture verification keys. It does not contact GitHub Actions or test live JWKS rotation.
@@ -41,7 +42,8 @@ With the matching client checkout, install SoftHSM and the client's `integration
 ```sh
 export SOFTHSM_MODULE=/usr/lib/softhsm/libsofthsm2.so
 export SOFTHSM_UTIL=/usr/bin/softhsm2-util
-python3 examples/lab/run.py --client ../envarin --workload-identity --protected-device
+python3 examples/lab/run.py --client ../envarin --workload-identity
+python3 examples/lab/flutter_check.py ../envarin --workload-identity --protected-device
 ```
 
 This opt-in path creates a temporary token with a simulator PIN and a dedicated AES key. It calls the public provisioning command twice, verifies fingerprint stability and uses the public contact to publish an owner-signed release. The deployment receives a projected Kubernetes token and a protected profile with empty stdin. It requests a database lease, runs the test program and submits an encrypted report. The lab checks the result and PostgreSQL role removal. All provider access stays on the client host. This mode tests device unlock. Add the separate TPM option below to exercise measurement enforcement.
@@ -106,7 +108,11 @@ Protect the database, runtime credentials and backups. The database holds pre-si
 To run the isolated exercise, prepare the protected-device lab and build the client's `envarin-protection-test` image as described in `integrations/protection/README.md`. The example starts a temporary network-isolated software TPM. Its helper uses Docker only in this test. Never grant a workload Docker access for attestation.
 
 ```sh
-python3 examples/lab/run.py --client ../envarin --workload-identity --protected-device --attested-device
+python3 examples/lab/run.py --client ../envarin --workload-identity
+python3 examples/lab/flutter_check.py ../envarin --workload-identity --protected-device --attested-device
 ```
 
 The lab tries a wrong AK, verifies ticket isolation and replay prevention, obtains a leased credential, changes PCR 7 while a child application runs, and checks that reauthorization stops the child and records the suspension. It rejects a stale predecessor and retired keys before exercising a fresh owner-approved device and release. The CI fixture additionally activates an AK against a synthetic EK certificate, replays a measured boot log and requires an independent signature over mTLS. A three-device rollout requires two independent fixture approvals per wave. The lab rejects an insufficient quorum despite a valid controller signature, rejects replay and releases a CI canary. A second simulated boot promotes its dual-signed candidate and verifies that the owner cannot restage the retired digest on that enrollment. An unresponsive second device blocks release to the third. The separate [rollback-only SQL fixture](../examples/lab/fleet.sql) simulates observations to cover silent canaries, soak time and completion. The lab tests fresh Agent and witness proofs, silence suspension and denial of cached Agent results and delegated CI grants before the sweep. The verifier shares the isolated TPM container only in this test.
+
+
+The optional Flutter check needs the [connected workspace prerequisites](../examples/lab/README.md) and a matching release build of `envarin-bridge`. It applies a plan generated by the Flutter workspace code to the disposable realm with local verification keys. It tests GitHub assertion replay rejection, independent approval of the encrypted lease binding, projected Kubernetes authentication, supervised database access across renewal, PostgreSQL role removal, signed evidence inspection and release withdrawal. It leaves the ordinary Flutter check independent of the Vault and Kubernetes lab dependencies.

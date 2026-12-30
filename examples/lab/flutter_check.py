@@ -1,9 +1,11 @@
 """Integration with both PKCE clients and a disposable Quarkus workspace."""
 import os
+import base64
 import json
 import secrets
 from pathlib import Path
-import select
+from queue import Empty, Queue
+from threading import Thread
 import subprocess as sp
 import sys
 import tempfile
@@ -71,6 +73,8 @@ def agent_checks(peer, line, issuer, api, passwords):
         print(json.dumps(json.loads(key.stdout)["ok"]), file=peer.stdin, flush=True)
         sp.run(["dart","compile","exe","apps/agent/bin/envarin_agent.dart","-o",worker],cwd=client,check=True)
         direct_checks(peer,line,issuer,api,passwords,binary,Path(tmp))
+        if lease_fixture:
+            lease_checks(peer, line, issuer, api, binary, Path(tmp))
         scope = json.loads(line())
         args = [directory, "laptop", issuer, api, "lab-agent", scope["set"], scope["environment"],
                 scope["binding"], scope["owner"], "redistribute"]
@@ -116,6 +120,39 @@ def agent_checks(peer, line, issuer, api, passwords):
                 raise RuntimeError("Unexpected package verification status")
             if expected == 0 and json.loads(offline.stdout)["witnessed"] != receipt["head"]["height"]:
                 raise RuntimeError("Incorrect witness coverage")
+
+
+def lease_checks(peer, line, issuer, api, binary, tmp):
+    if line() != "LEASE":
+        raise RuntimeError("Missing lease setup")
+    lab = lease_fixture
+    directory = tmp / "leased"
+    unlock = secrets.token_urlsafe(24)
+    membership.vault(binary, directory, secrets.token_urlsafe(24), unlock)
+    command = {"op":"config","operation":{"type":"deploy","request":{"action":"key"}}}
+    result = sp.run([binary, "vault", "member", "project", directory, "laptop"],
+                    text=True, input=unlock+"\n"+json.dumps(command)+"\n", check=True, capture_output=True)
+    metadata = dict(json.loads(result.stdout)["ok"], binding=lab.settings["binding"],
+                    profile=base64.b64encode(lab.profile.read_bytes()).decode())
+    print(json.dumps(metadata), file=peer.stdin, flush=True)
+    release = json.loads(line())
+    def launch(action, *args):
+        return sp.run([tmp/"cli", "workload", action, directory, "laptop", issuer, api, "lab-leased",
+                       release["id"], release["receipt"], str(uuid.uuid4()), *args],
+                      env={"ENVARIN_POC_DEVICE":str(binary),
+                           "ENVARIN_KUBERNETES_TOKEN_FILE":lab.settings["projected"]},
+                      input=unlock+"\n", capture_output=True, text=True, timeout=65)
+    if launch("run", "--", sys.executable, "-c", "pass").returncode == 0:
+        raise RuntimeError("Ordinary execution accepted a leased release")
+    result = launch("run-leased", lab.profile, "--", sys.executable, lab.program, str(lab.port))
+    if result.returncode or result.stdout.strip()!="succeeded" or result.stderr:
+        raise RuntimeError("Projected login or leased process failed")
+    if lab.db.execute("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'v-%'").fetchone()[0]:
+        raise RuntimeError("Leased role still present")
+    print("CLEAN",file=peer.stdin,flush=True)
+    if line()!="LEASE_OK":
+        raise RuntimeError("Invalid signed lease report")
+    print("PASS  Flutter approval, Kubernetes identity, Vault renewal, role removal and encrypted cleanup report")
 
 
 def direct_checks(peer,line,issuer,api,passwords,binary,tmp):
@@ -252,6 +289,11 @@ def rotation_checks(peer, line, issuer, api, passwords, binary, worker, tmp):
 
 
 def test(issuer, api, passwords):
+    if lease_fixture:
+        jwt = federation_test.fixture(actions)
+        federation_test.exchange(issuer, "lab-schema", jwt, True)
+        federation_test.exchange(issuer, "lab-schema", jwt, False)
+        print("PASS  Flutter plan and single-use GitHub Actions OIDC fixture")
     for origin in [ORIGIN, "http://127.0.0.1:8149"]:
         req = request.Request(api + "/v1/me", method="OPTIONS", headers={
             "Origin": origin, "Access-Control-Request-Method": "GET",
@@ -267,12 +309,25 @@ def test(issuer, api, passwords):
     ext = "dylib" if sys.platform == "darwin" else "so"
     library = client / f"target/release/libenvarin_bridge.{ext}"
     with sp.Popen(["dart", "run", "tool/check_server.dart", issuer, api, ORIGIN],
-                  cwd=client / "apps/flutter", env={**os.environ, "ENVARIN_POC_LIBRARY": str(library)},
+                  cwd=client / "apps/flutter", env={**os.environ, "ENVARIN_POC_LIBRARY": str(library), "ENVARIN_TEST_LEASE":"1" if lease_fixture else "0"},
                   stdin=sp.PIPE, stdout=sp.PIPE, text=True) as peer:
+        # A buffered read can consume a job and its following POLL together.
+        # Apply the timeout to complete lines, not descriptor readiness.
+        messages = Queue()
+        def receive():
+            for message in peer.stdout:
+                messages.put(message.strip())
+            messages.put(None)
+        reader = Thread(target=receive, daemon=True)
+        reader.start()
         def line():
-            if not select.select([peer.stdout], [], [], 90)[0]:
-                raise TimeoutError("Client stopped responding")
-            return peer.stdout.readline().strip()
+            try:
+                value = messages.get(timeout=90)
+            except Empty:
+                raise TimeoutError("Client stopped responding") from None
+            if value is None:
+                raise RuntimeError("Client exited unexpectedly")
+            return value
         try:
             password = passwords["LAB_OWNER_PASSWORD"]
             membership.authorize(issuer, line(), password, "lab-owner")
@@ -299,6 +354,32 @@ if __name__ == "__main__":
     sp.run(["cargo","build","--locked","--release","--bin","envarin-device","-p","envarin-core"],cwd=client,check=True)
     sp.run(["dart","pub","get","--enforce-lockfile"],cwd=client / "apps/agent",check=True)
     sp.run(["dart","pub","get","--enforce-lockfile"],cwd=client / "apps/cli",check=True)
+    lease_fixture = None
     with tempfile.TemporaryDirectory() as tmp:
-        run.SECRETS["LAB_REALM_FILE"] = run.ui_realm(tmp, ORIGIN)
-        run.run(client, False, workspace=True, ui_origin=ORIGIN, on_workspace=test)
+        path = Path(run.ui_realm(tmp, ORIGIN))
+        run.SECRETS["LAB_REALM_FILE"] = str(path)
+        if "--workload-identity" in sys.argv[2:]:
+            import federation_test
+            from federation.clients import configure
+            from cryptography.hazmat.primitives.asymmetric import rsa
+            with federation_test.leased_realm(client) as lease_fixture:
+                realm = json.loads(path.read_text())
+                lab = json.loads((lease_fixture.home/"lease-realm.json").read_text())
+                deployer = next(c for c in realm["clients"] if c["clientId"]=="lab-deployer")
+                realm["clients"].append(dict(deployer,clientId="lab-leased"))
+                realm["users"].append(next(u for u in lab["users"] if u.get("serviceAccountClientId")=="lab-leased"))
+                plan = sp.check_output(["dart","run","tool/check_server.dart","--federation-plan"],
+                                       cwd=client/"apps/flutter",text=True)
+                configure(realm,json.loads(plan))
+                # Test keys replace external discovery only in the disposable realm.
+                actions = rsa.generate_private_key(public_exponent=65537,key_size=2048)
+                for provider in realm["identityProviders"]:
+                    cfg = provider["config"]
+                    cfg.pop("jwksUrl")
+                    cfg["useJwksUrl"]="false"
+                    cfg["publicKeySignatureVerifier"] = (federation_test.public(actions) if provider["alias"]=="actions"
+                        else lab["identityProviders"][0]["config"]["publicKeySignatureVerifier"])
+                path.write_text(json.dumps(realm))
+                run.run(client, False, workspace=True, ui_origin=ORIGIN, on_workspace=test)
+        else:
+            run.run(client, False, workspace=True, ui_origin=ORIGIN, on_workspace=test)
