@@ -61,6 +61,37 @@ class WorkloadTrust {
             """,env);
     }
 
+    // A monitor suspension or attested promotion creates a new state ID.
+    // Return the latest owner authorization for these keys separately from
+    // service telemetry. Never return raw quotes, proof challenges or tickets.
+    Object inventory(UUID env) throws Exception {
+        var rows = db.rows("""
+            SELECT t.id,t.target_id,t.state,t.ordinal,t.evidence->>'reason' AS reason,
+                   t.evidence->'fields'->>10 AS digest,
+                   floor(extract(epoch FROM t.deadline))::bigint AS deadline,
+                   floor(extract(epoch FROM s.observed_at))::bigint AS seen,
+                   floor(extract(epoch FROM statement_timestamp()))::bigint AS checked,
+                   a.fields::text AS fields,a.proof::text AS proof
+            FROM trust_current t
+            LEFT JOIN LATERAL (
+                SELECT h.evidence->'fields' AS fields,h.evidence->'proof' AS proof
+                FROM workload_trust h
+                WHERE h.environment_id=t.environment_id AND h.target_id=t.target_id
+                  AND h.ordinal<=t.ordinal AND h.evidence->'proof' IS NOT NULL
+                  AND h.evidence->'fields'->>7=t.evidence->'fields'->>7
+                ORDER BY h.ordinal DESC LIMIT 1
+            ) a ON true
+            LEFT JOIN trust_seen s ON s.policy=CASE WHEN t.state='suspended'
+                THEN (t.evidence->'fields'->>4)::uuid ELSE t.id END
+            WHERE t.environment_id=? ORDER BY t.target_id
+            """,env);
+        for (var row : rows) {
+            for (String key : List.of("fields","proof"))
+                row.put(key,JSON.readTree((String)row.get(key)));
+        }
+        return rows;
+    }
+
     Object enroll(AdminDb.Actor actor, UUID project, UUID env, byte[] raw) throws Exception {
         var doc = ConfigPacket.parse(raw, 16384);
         var f = doc.path("fields");

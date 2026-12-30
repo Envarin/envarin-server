@@ -126,3 +126,15 @@ python3 examples/lab/flutter_check.py ../envarin --workload-identity --protected
 ```
 
 The lab prepares a disposable SoftHSM token, creates an operator profile with the Flutter workspace code and runs its generated script twice. It checks that both the device pin and public contact survive restart. The approved workload uses the profile digest, projected tokens and empty stdin for Vault-backed execution. Only the fixture uses its local test PIN file. No real cloud or hardware account is required.
+
+### Attested Flutter recovery check
+
+The owner-only `GET /v1/releases/sets/{set}/trust/{env}/inventory` endpoint requires ownership of the set and environment. It returns the signed public baseline for each target, its latest state ID, audit ordinal and server timestamps in epoch seconds. A suspension or promotion can have a different ID from the last signed policy. No configuration values, raw quotes or tickets are returned. The existing CLI list and enrollment routes remain unchanged.
+
+Build the current protection simulator image using the client checkout's `integrations/protection/README.md`. Use the same disposable lab and SoftHSM prerequisites as above, plus the verifier dependencies from that checkout.
+
+```sh
+python3 examples/lab/flutter_check.py ../envarin --workload-identity --protected-device --attested-device
+```
+
+The check uses an isolated software TPM, a silent spare target and a live leased workload. It exercises automatic suspension, lease cleanup, refusal of stale decisions and reused keys, key replacement on the same target, reissue and a fresh successful proof. It does not depend on host TPM devices or a cloud account.

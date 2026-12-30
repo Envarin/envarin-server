@@ -43,6 +43,13 @@ public class ReleaseResource {
         return reply(trust.list(env));
     }
 
+    @GET @Path("sets/{set}/trust/{env}/inventory")
+    public Response trustInventory(@PathParam("set") UUID setId, @PathParam("env") UUID env) throws Exception {
+        var actor = db.actor(selected);
+        trust.owner(actor,sets.owned(setId,actor).project(),env);
+        return reply(trust.inventory(env));
+    }
+
     @POST @Path("sets/{set}/trust/{env}") @Consumes(APPLICATION_JSON)
     public Response trustDevice(@PathParam("set") UUID setId, @PathParam("env") UUID env, byte[] raw) throws Exception {
         var actor = db.actor(selected);

@@ -198,7 +198,7 @@ Future<void> leasedDeployment(
       [
         config['cli'],
         'workload',
-        'run',
+        'run-leased',
         dir.path,
         label,
         config['issuer'],
@@ -207,6 +207,7 @@ Future<void> leasedDeployment(
         release,
         receipt,
         newIdentifier(),
+        lab['profile'],
         '--',
         config['python'],
         '-c',

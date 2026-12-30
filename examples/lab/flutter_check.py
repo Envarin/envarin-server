@@ -9,6 +9,7 @@ from threading import Thread
 import subprocess as sp
 import sys
 import tempfile
+import time
 import uuid
 from urllib import request, error
 
@@ -163,6 +164,12 @@ def lease_checks(peer, line, issuer, api, binary, tmp):
         key = json.loads(result.stdout)["ok"]
     metadata = dict(key, binding=lab.settings["binding"],
                     profile=base64.b64encode(lab.profile.read_bytes()).decode())
+    if attested_device:
+        import trust_lab
+        trust_lab.prepare(lab, client, tmp, issuer, api)
+        t = lab.settings["trust"]
+        metadata["trust"] = {k:t[k] for k in ("keys","reserve","old","new")}
+        runtime.update(ENVARIN_QUOTE_HELPER=t["helper"], ENVARIN_AK="0x81000011", ENVARIN_PCRS="7")
     print(json.dumps(metadata), file=peer.stdin, flush=True)
     release = json.loads(line())
     def launch(action, *args):
@@ -177,6 +184,60 @@ def lease_checks(peer, line, issuer, api, binary, tmp):
     if lab.db.execute("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'v-%'").fetchone()[0]:
         raise RuntimeError("Leased role still present")
     print("CLEAN",file=peer.stdin,flush=True)
+    if attested_device:
+        if line() != "DRIFT":
+            raise RuntimeError("Missing attestation check")
+        # Change the PCR after a leased job starts. Reauthorization must
+        # stop the direct child and clean up its database lease.
+        marker = tmp/"started"
+        child = 'import os,sys,time;open(sys.argv[1],"x").write(str(os.getpid()));time.sleep(60)'
+        with sp.Popen([tmp/"cli","workload","run-leased",directory,label,issuer,api,"lab-leased",
+                       release["id"],release["receipt"],str(uuid.uuid4()),lab.profile,"--",
+                       sys.executable,"-c",child,marker], env=runtime, stdin=sp.DEVNULL,
+                      stdout=sp.PIPE,stderr=sp.PIPE) as process:
+            try:
+                for _ in range(200):
+                    if marker.exists() or process.poll() is not None:
+                        break
+                    time.sleep(.1)
+                if not marker.exists():
+                    raise RuntimeError("Attested workload did not start")
+                lab.drift()
+                output, _ = process.communicate(timeout=40)
+                if process.returncode != 1 or output:
+                    raise RuntimeError("Measurement drift did not stop the workload")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+        try:
+            os.kill(int(marker.read_text()), 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise RuntimeError("Leased child survived suspension")
+        if lab.db.execute("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'v-%'").fetchone()[0]:
+            raise RuntimeError("Credential cleanup failed on suspension")
+        if launch("fetch").returncode == 0:
+            raise RuntimeError("Suspended device accepted")
+        path, directory = Path(t["profile"]), Path(t["directory"])
+        plan = json.loads(sp.check_output(
+            ["dart", "run", "tool/check_server.dart", "--device-plan", issuer, api, ORIGIN],
+            cwd=client/"apps/flutter", input=path.read_text(), text=True, timeout=30))
+        path.write_bytes(plan["files"]["worker.json"].encode())
+        script.write_text(plan["files"][script.name])
+        runtime.update(ENVARIN_DEVICE_PROFILE=str(path), ENVARIN_DEVICE_PROFILE_SHA256=plan["digest"],
+                       ENVARIN_AK="0x81000012")
+        pin = provision()
+        contact = json.loads((directory/"device.public").read_bytes())
+        print(json.dumps(dict(pin=pin,contact=contact)),file=peer.stdin,flush=True)
+        recovered = json.loads(line())
+        if launch("fetch").returncode == 0:
+            raise RuntimeError("Replacement accepted retired release")
+        release = recovered
+        if launch("fetch").returncode != 0:
+            raise RuntimeError("Recovery failed")
+        print("RECOVERED",file=peer.stdin,flush=True)
+        print("PASS  Flutter TPM quotes, silence and drift suspension, pinned replacement and reissue")
     if line()!="LEASE_OK":
         raise RuntimeError("Invalid signed lease report")
     print("PASS  Flutter approval, Kubernetes identity, Vault renewal, role removal and encrypted cleanup report")
@@ -378,6 +439,9 @@ def test(issuer, api, passwords):
 
 if __name__ == "__main__":
     protected_device = "--protected-device" in sys.argv[2:]
+    attested_device = "--attested-device" in sys.argv[2:]
+    if attested_device and not protected_device:
+        sys.exit("--attested-device requires --protected-device")
     if protected_device and "--workload-identity" not in sys.argv[2:]:
         sys.exit("--protected-device requires --workload-identity")
     client = Path(sys.argv[1]).resolve()
