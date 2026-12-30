@@ -70,6 +70,7 @@ def agent_checks(peer, line, issuer, api, passwords):
                      input=unlock+"\n"+json.dumps(request_data)+"\n", text=True, capture_output=True, check=True)
         print(json.dumps(json.loads(key.stdout)["ok"]), file=peer.stdin, flush=True)
         sp.run(["dart","compile","exe","apps/agent/bin/envarin_agent.dart","-o",worker],cwd=client,check=True)
+        direct_checks(peer,line,issuer,api,passwords,binary,Path(tmp))
         scope = json.loads(line())
         args = [directory, "laptop", issuer, api, "lab-agent", scope["set"], scope["environment"],
                 scope["binding"], scope["owner"], "redistribute"]
@@ -115,6 +116,103 @@ def agent_checks(peer, line, issuer, api, passwords):
                 raise RuntimeError("Unexpected package verification status")
             if expected == 0 and json.loads(offline.stdout)["witnessed"] != receipt["head"]["height"]:
                 raise RuntimeError("Incorrect witness coverage")
+
+
+def direct_checks(peer,line,issuer,api,passwords,binary,tmp):
+    if line()!="DIRECT":
+        raise RuntimeError("Missing stored rotation")
+    directory,home=tmp/"workload",tmp/"direct"
+    unlock=secrets.token_urlsafe(24)
+    membership.vault(binary,directory,secrets.token_urlsafe(24),unlock)
+    binding=str(uuid.uuid4())
+    authority=client/"integrations/rotation"
+    sp.run([sys.executable,authority/"api_keys.py","init",home,binding],check=True,capture_output=True)
+    adapter=[sys.executable,str(Path(__file__).with_name("rotation_adapter.py").resolve()),str(authority),str(home)]
+    def invoke(op,cycle="-",**extra):
+        result=sp.run(adapter,input=json.dumps(dict(op=op,cycle=cycle,binding=binding,**extra)),
+                      text=True,capture_output=True,check=True)
+        return json.loads(result.stdout)
+    initial=invoke("inspect")
+    def reply(data):
+        print(data,file=peer.stdin,flush=True)
+    reply(json.dumps({"binding":binding,"value":initial["value"]}))
+    scope=json.loads(line())
+    request_data={"op":"config","operation":{"type":"deploy","request":{"action":"key"}}}
+    result=sp.run([binary,"vault","member","project",directory,"laptop"],
+                  text=True,input=unlock+"\n"+json.dumps(request_data)+"\n",check=True,capture_output=True)
+    key=json.loads(result.stdout)["ok"]
+    public=tmp/"contact"
+    public.write_text(json.dumps(key["contact"]))
+    targets=[dict(set=scope[k],id=str(uuid.uuid4()),instances=[str(uuid.uuid4())],client="lab-deployer",
+                  subject="00000000-0000-4000-8000-000000000002",pin=key["pin"],public_key=str(public),rollout=adapter)
+             for k in ("set","consumer")]
+    item=dict(binding=binding,set=scope["set"],entry=scope["entry"],provider=adapter,targets=targets)
+    policy=tmp/"direct.json"
+    policy.write_text(json.dumps(dict(project=scope["project"],environment=scope["environment"],max_age_seconds=86400,secrets=[item])))
+    cli=tmp/"cli"
+    host=tmp/"host"
+    for src,out in [("envarin",cli),("rotation_host",host)]:
+        sp.run(["dart","compile","exe",f"apps/cli/bin/{src}.dart","-o",out],cwd=client,check=True)
+    def pair():
+        p=sp.Popen([host,policy,"desktop"],stdout=sp.PIPE,text=True)
+        try:
+            code=p.stdout.readline().strip()
+            port=int(code.split(".")[1])
+            probe=request.Request(f"http://127.0.0.1:{port}/rotation",method="OPTIONS",
+                                  headers={"Origin":"https://unrelated.invalid"})
+            try:
+                with run.HTTP.open(probe,timeout=5):
+                    raise RuntimeError("Unexpected browser access to desktop adapter")
+            except error.HTTPError as ex:
+                if ex.code!=403 or ex.headers.get("Access-Control-Allow-Origin"):
+                    raise RuntimeError("Missing origin restriction") from ex
+            reply(code)
+            return p
+        except BaseException:
+            p.terminate()
+            p.wait()
+            raise
+    p=pair()
+    try:
+        releases=json.loads(line())
+        def check_instance(i,match):
+            t=targets[i]
+            r=releases[t["id"]]
+            dispatch=json.loads((home/r["release"]).read_text())
+            if dispatch["receipt"]!=r["receipt"] or dispatch["set"]!=t["set"]:
+                raise RuntimeError("Invalid rollout")
+            replacement=invoke("prepare",dispatch["cycle"],previous=initial["version"])
+            result=sp.run([cli,"workload","check",directory,"laptop",issuer,api,"lab-deployer",
+                           r["release"],r["receipt"],t["instances"][0]],input=unlock+"\n"+passwords["LAB_DEPLOYER_SECRET"]+"\n",
+                          env={"ENVARIN_POC_DEVICE":str(binary),"DIRECT_FIXTURE":(replacement if match else initial)["value"]},
+                          capture_output=True,text=True,timeout=30)
+            if result.returncode!=(0 if match else 2):
+                raise RuntimeError("Unexpected workload adoption")
+        check_instance(0,True)
+        check_instance(1,False)
+        reply("MIXED")
+        if line()!="RECHECK" or invoke("inspect")["version"]!=initial["version"]:
+            raise RuntimeError("Premature retirement")
+        check_instance(1,True)
+        reply("MATCHED")
+        if line()!="INVALIDATE":
+            raise RuntimeError("Missing second retirement check")
+        check_instance(1,False)
+        reply("CHANGED")
+        if line()!="REPAIR" or invoke("inspect")["version"]!=initial["version"]:
+            raise RuntimeError("Stale deployment evidence accepted")
+        check_instance(1,True)
+        reply("RESTORED")
+        if line()!="RECONNECT" or invoke("inspect")["version"]==initial["version"]:
+            raise RuntimeError("Missing retirement")
+        p.terminate()
+        p.wait()
+        p=pair()
+        if line()!="DIRECT_OK":
+            raise RuntimeError("Unverified retirement")
+    finally:
+        p.terminate()
+        p.wait()
 
 
 def rotation_checks(peer, line, issuer, api, passwords, binary, worker, tmp):
@@ -190,7 +288,7 @@ def test(issuer, api, passwords):
             agent_checks(peer,line,issuer,api,passwords)
             if line() != "PASS" or peer.wait(timeout=15):
                 raise RuntimeError("Client integration failed")
-            print("PASS  Flutter PKCE, enrollment, encrypted revisions, independent verification, change review, approval, publication, history, comparison, governed rollback, live and pinned references, schema layers, strict readiness, workload enrollment, encrypted bundles, signed runtime checks, delegation, signed health, revocation, project audit replay, witness coverage, signed evidence packages, recertification, escalation, automatic suspension, grant retirement, scheduled and emergency rotation, reconciliation and recovery")
+            print("PASS  Flutter PKCE, enrollment, encrypted revisions, independent verification, change review, approval, publication, history, comparison, governed rollback, live and pinned references, schema layers, strict readiness, workload enrollment, encrypted bundles, signed runtime checks, delegation, signed health, revocation, project audit replay, witness coverage, signed evidence packages, recertification, escalation, automatic suspension, grant retirement, scheduled and emergency rotation, reconciliation, direct rotation with two releases and lost retirement recovery")
         finally:
             if peer.poll() is None:
                 peer.kill()

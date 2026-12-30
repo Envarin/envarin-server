@@ -11,6 +11,12 @@ The [scenario](rotation.dart) initializes an isolated external API-key authority
 
 Read `protocol/secret-rotation.md` in the client checkout for scheduling, the external adapter interface and manual recovery boundaries. Rotation runs on the owner host. Quarkus cannot contact the provider or decrypt the credential.
 
+## Flutter rotation of stored values
+
+The connected lab (`python3 examples/lab/flutter_check.py ../envarin`) pairs Flutter with a disposable local adapter host. The owner changes an encrypted credential which a second service references. An independent reviewer approves the linked update. Two separate release checks exercise missing, mismatched and matching reports. A new mismatch after the retirement preview blocks the final action. The lab then simulates a dropped retirement response, restarts the adapter host and verifies the previous generation revoked and the replacement active.
+
+This flow uses the existing owner rotation, change, deployment and report APIs with V21. It needs no additional database permissions. The provider process and the pairing code remain on the owner computer. See `protocol/secret-rotation.md` in the client checkout for setup and trust boundaries.
+
 ## Connected rotation controls
 
 Apply [the V21 migration and API grants](../../README.md#customer-operated-agent). With matching builds, run `python3 examples/lab/flutter_check.py ../envarin` to test a separate provider-managed credential. The disposable authority drops a retirement acknowledgement. The owner inspects the failure, recovers the cycle, schedules and cancels an early start, requests emergency rotation, checks consistency and revokes the assignment. The scenario also checks stale, duplicate and unauthorized submissions.
