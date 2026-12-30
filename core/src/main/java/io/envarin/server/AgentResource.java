@@ -171,7 +171,65 @@ public class AgentResource {
     @GET @Path("{id}/rotation")
     public Response rotation(@PathParam("id") UUID id) throws Exception {
         var row = live(id);
-        return reply(Map.of("input",row.get("receipt"),"head",rotationHead(id,row)));
+        var result=JSON.createObjectNode();
+        result.put("input",(String)row.get("receipt"));
+        result.set("head",rotationHead(id,row));
+        var pending=db.rows("""
+                SELECT x.request::text FROM rotation_exchange x JOIN agent_job j
+                  ON j.id=x.binding AND j.set_id=x.set_id AND j.revision=x.revision
+                WHERE x.set_id=? AND x.binding=? AND j.receipt=? AND x.request IS NOT NULL
+                  AND (x.request->'context'->>8)::bigint >= extract(epoch FROM clock_timestamp())-300
+                """,setId,id,row.get("receipt"));
+        if (!pending.isEmpty()) result.set("request",JSON.readTree((String)pending.getFirst().get("request")));
+        return reply(result);
+    }
+
+    private ConfigPacket exchange(UUID id, Map<String,Object> row, byte[] raw, boolean owner) throws Exception {
+        var input=JSON.readTree((String)row.get("packet")).path("context");
+        var key=JSON.readTree((String)row.get(owner ? "public" : "agent")).get("signing");
+        var packet=ConfigPacket.verify(raw,owner ? "rotation-request" : "rotation-report",10,key);
+        var c=packet.context();
+        allow(c.subList(0,7).equals(List.of(input.get(0).asText(),setId.toString(),input.get(2).asText(),
+                row.get("environment_id").toString(),id.toString(),row.get("receipt"),input.get(9).asText())));
+        if (owner || !c.get(9).equals("-")) AdminDb.id(c.get(9));
+        long issued=epoch(c.get(8)), now=Instant.now().getEpochSecond();
+        if (issued>now+60 || issued<now-120 ||
+                !c.get(7).equals(rotationHead(id,row).path("receipt").asText("initial")))
+            throw new ClientErrorException(409);
+        return packet;
+    }
+
+    @POST @Path("{id}/rotation/request") @Consumes(APPLICATION_JSON)
+    public Response requestRotation(@PathParam("id") UUID id,byte[] raw) throws Exception {
+        var set=sets.owned(setId,db.actor(selected));
+        var row=db.one("""
+                SELECT j.packet::text,j.environment_id,j.receipt,d.evidence::text AS public
+                FROM agent_job j JOIN member_device d ON d.id=?
+                WHERE j.id=? AND j.set_id=? AND j.revision=? AND job_allowed(j)
+                  AND j.governance_proof IS NOT NULL AND j.expires_at>clock_timestamp() FOR UPDATE OF j
+                """,set.holder(),id,setId,set.revision());
+        var packet=exchange(id,row,raw,true);
+        db.update("""
+                UPDATE rotation_exchange SET request=?::jsonb
+                WHERE set_id=? AND binding=? AND revision=? AND report->'context'->>7=?
+                  AND issued >= extract(epoch FROM clock_timestamp())-300
+                  AND (request IS NULL OR (request->'context'->>8)::bigint < extract(epoch FROM clock_timestamp())-300)
+                """,packet.json(),setId,id,set.revision(),packet.context().get(7));
+        return reply(Map.of("receipt",packet.digest()));
+    }
+
+    @POST @Path("{id}/rotation/report") @Consumes(APPLICATION_JSON)
+    public Response rotationReport(@PathParam("id") UUID id,byte[] raw) throws Exception {
+        var packet=exchange(id,live(id),raw,false);
+        var c=packet.context();
+        db.update("""
+                INSERT INTO rotation_exchange AS x(set_id,binding,revision,issued,report) VALUES (?,?,?,?,?::jsonb)
+                ON CONFLICT(set_id,binding) DO UPDATE SET revision=excluded.revision,issued=excluded.issued,
+                    report=excluded.report,request=CASE WHEN x.revision=excluded.revision
+                      AND x.request->'context'->>9<>? AND x.request->'context'->>7=? THEN x.request END
+                WHERE x.revision<excluded.revision OR (x.revision=excluded.revision AND x.issued<=excluded.issued)
+                """,setId,id,Integer.parseInt(c.get(2)),epoch(c.get(8)),packet.json(),c.get(9),c.get(7));
+        return reply(Map.of("receipt",packet.digest()));
     }
 
     static boolean rotationStep(String from, String to, boolean sameCycle) {
@@ -341,16 +399,29 @@ public class AgentResource {
         for (var row : db.rows("""
                 SELECT j.id,j.receipt,job_allowed(j) AND j.governance_proof IS NOT NULL AND
                        j.expires_at>clock_timestamp() AS eligible,h.packet::text AS heartbeat,
+                       x.report::text AS rotation_report,x.request->'context'->>8 AS pending_since,
+                       x.request->'context'->>9 AS pending_id,
+                       (SELECT r.receipt FROM secret_rotation r WHERE r.set_id=j.set_id AND r.environment_id=j.environment_id
+                         AND r.binding=j.id ORDER BY r.ordinal DESC LIMIT 1) AS journal,
                        (SELECT r.packet->'context'->>7 FROM secret_rotation r
                         WHERE r.set_id=j.set_id AND r.environment_id=j.environment_id AND r.binding=j.id
                         ORDER BY r.ordinal DESC LIMIT 1) AS rotation
                 FROM agent_job j LEFT JOIN agent_heartbeat h ON h.set_id=j.set_id AND h.binding=j.id AND h.revision=j.revision
+                LEFT JOIN rotation_exchange x ON x.set_id=j.set_id AND x.binding=j.id AND x.revision=j.revision
                 WHERE j.set_id=? AND j.revision=? AND j.environment_id=?
                 """,setId,set.revision(),env)) {
             var status=jobs.putObject(row.get("id").toString());
             status.put("eligible",Boolean.TRUE.equals(row.get("eligible")));
             status.put("input",(String)row.get("receipt"));
             if (row.get("heartbeat")!=null) status.set("heartbeat",JSON.readTree((String)row.get("heartbeat")));
+            if (row.get("rotation_report")!=null) {
+                status.set("rotation_report",JSON.readTree((String)row.get("rotation_report")));
+                status.put("journal",Objects.toString(row.get("journal"),"initial"));
+                if (row.get("pending_since")!=null) {
+                    status.put("pending_since",epoch((String)row.get("pending_since")));
+                    status.put("pending_id",(String)row.get("pending_id"));
+                }
+            }
             if (row.get("rotation")!=null) status.put("rotation",(String)row.get("rotation"));
         }
         return reply(Map.of("revision",set.revision(),"jobs",jobs));

@@ -7,6 +7,7 @@ import select
 import subprocess as sp
 import sys
 import tempfile
+import uuid
 from urllib import request, error
 
 import membership
@@ -89,6 +90,7 @@ def agent_checks(peer, line, issuer, api, passwords):
                     raise RuntimeError("Missing grant delivery")
                 print("DELIVERED",file=peer.stdin,flush=True)
         print("STOPPED",file=peer.stdin,flush=True)
+        rotation_checks(peer, line, issuer, api, passwords, binary, worker, Path(tmp))
         audit = json.loads(line())
         witness = Path(tmp) / "witness"
         password = secrets.token_urlsafe(24)
@@ -113,6 +115,42 @@ def agent_checks(peer, line, issuer, api, passwords):
                 raise RuntimeError("Unexpected package verification status")
             if expected == 0 and json.loads(offline.stdout)["witnessed"] != receipt["head"]["height"]:
                 raise RuntimeError("Incorrect witness coverage")
+
+
+def rotation_checks(peer, line, issuer, api, passwords, binary, worker, tmp):
+    directory, home = tmp / "rotator", tmp / "managed"
+    unlock = secrets.token_urlsafe(24)
+    membership.vault(binary, directory, secrets.token_urlsafe(24), unlock)
+    binding = str(uuid.uuid4())
+    authority = client / "integrations/rotation"
+    sp.run([sys.executable,authority / "api_keys.py","init",home,binding],check=True,capture_output=True)
+    data = {"op":"config","operation":{"type":"deploy","request":{"action":"key"}}}
+    key = sp.run([binary, "vault", "member", "project", directory, "laptop"],
+                 input=unlock+"\n"+json.dumps(data)+"\n", text=True,capture_output=True,check=True)
+    print(json.dumps({**json.loads(key.stdout)["ok"],"binding":binding}),file=peer.stdin,flush=True)
+    adapter = [sys.executable,str(Path(__file__).with_name("managed_adapter.py").resolve()),str(authority),str(home)]
+    policy = tmp / "policy.json"
+    manifest = json.dumps({**json.loads(line()),"binding":binding,"provider":adapter,"rollout":adapter,
+                           "instances":[str(uuid.uuid4())],"max_age_seconds":86400,"emergency":True})
+    policy.write_text(manifest)
+    print(manifest,file=peer.stdin,flush=True)
+    job = json.loads(line())
+    args=[directory,"laptop",issuer,api,"lab-agent",job["set"],job["environment"],job["binding"],job["owner"],"rotate"]
+    env={**os.environ,"ENVARIN_POC_DEVICE":str(binary),"ENVARIN_ROTATION_CONTROL":"1"}
+    sp.run([worker,"init",*args,str(job["revision"]),job["anchor"],"0","0"],
+           env=env,input=unlock+"\n",text=True,capture_output=True,check=True)
+    for expected in ["retry","verified","scheduled","cancelled","verified","consistent"]:
+        if line()!="POLL":
+            raise RuntimeError("Missing rotation poll")
+        result=sp.run([worker,"once",*args,policy],env=env,input=unlock+"\n"+passwords["LAB_AGENT_SECRET"]+"\n",
+                      text=True,capture_output=True,timeout=60)
+        if result.returncode!=(2 if expected=="retry" else 0) or json.loads(result.stdout)["status"]!=expected:
+            raise RuntimeError("Unexpected rotation outcome for "+expected)
+        if "report unavailable" in result.stderr or binding in result.stdout:
+            raise RuntimeError("Rotation telemetry failed")
+        print(expected,file=peer.stdin,flush=True)
+    if line()!="ROTATED":
+        raise RuntimeError("Missing rotation retirement")
 
 
 def test(issuer, api, passwords):
@@ -152,7 +190,7 @@ def test(issuer, api, passwords):
             agent_checks(peer,line,issuer,api,passwords)
             if line() != "PASS" or peer.wait(timeout=15):
                 raise RuntimeError("Client integration failed")
-            print("PASS  Flutter PKCE, enrollment, encrypted revisions, independent verification, change review, approval, publication, history, comparison, governed rollback, live and pinned references, schema layers, strict readiness, workload enrollment, encrypted bundles, signed runtime checks, delegation, signed health, revocation, project audit replay, witness coverage, signed evidence packages, recertification, escalation, automatic suspension and grant retirement")
+            print("PASS  Flutter PKCE, enrollment, encrypted revisions, independent verification, change review, approval, publication, history, comparison, governed rollback, live and pinned references, schema layers, strict readiness, workload enrollment, encrypted bundles, signed runtime checks, delegation, signed health, revocation, project audit replay, witness coverage, signed evidence packages, recertification, escalation, automatic suspension, grant retirement, scheduled and emergency rotation, reconciliation and recovery")
         finally:
             if peer.poll() is None:
                 peer.kill()

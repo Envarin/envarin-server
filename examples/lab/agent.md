@@ -68,7 +68,7 @@ A 30-day delegation allows renewals after six days. Each report or CI grant last
 
 ## Unattended redistribution
 
-Use a separate service account and Agent vault. The owner enrolls the public key for one set and environment and opts in on each share. This role can read **all effective entries including secrets** in its scope. The service never receives decryption keys. Use matching clients and the [V20 schema and API grants](../../README.md#customer-operated-agent).
+Use a separate service account and Agent vault. The owner enrolls the public key for one set and environment and opts in on each share. This role can read **all effective entries including secrets** in its scope. The service never receives decryption keys. Use matching clients and the [V21 schema and API grants](../../README.md#customer-operated-agent).
 
 1. In the owner CLI run `agent-redistribute SET REV ENV CLIENT SUBJECT AGENT_PIN PUBLIC_FILE`. Complete publication and obtain BINDING, OWNER_PIN, REV and ANCHOR from `agents SET`.
 2. Initialize the Agent as above, replacing `refresh` with `redistribute` and using the dedicated client. Run `watch` with the same mode or use `once` to execute one pass.

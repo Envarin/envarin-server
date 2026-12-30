@@ -260,6 +260,7 @@ def run(client, interactive, workspace=False, lease=None, ui_origin=None, on_wor
                GRANT SELECT, INSERT ON schema_pipeline, schema_submission TO delivery_api;
                GRANT UPDATE(preview) ON schema_submission TO delivery_api;
                GRANT UPDATE(revoked_at) ON schema_pipeline TO delivery_api;
+               GRANT SELECT, INSERT, UPDATE(revision,issued,report,request) ON rotation_exchange TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(revision,issued,packet) ON agent_heartbeat TO delivery_api;
                GRANT SELECT, INSERT, UPDATE(result,checked_at) ON agent_job TO delivery_api;
                GRANT SELECT, INSERT ON change_policy, change_reviewer, config_change, change_vote TO delivery_api;

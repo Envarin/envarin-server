@@ -20,15 +20,19 @@ class Recovery(unittest.TestCase):
     def test_agent_check_ins_are_never_carried_across_a_restore(self):
         def capture(query):
             self.assertNotIn("agent_heartbeat", query)
+            self.assertNotIn("rotation_exchange", query)
             return json.dumps(dict(empty(), schema=recover.TABLES + recover.TRANSIENT, streams=[]))
 
         state, streams = recover.capture(capture)
         self.assertNotIn("agent_heartbeat", state)
+        self.assertNotIn("rotation_exchange", state)
         self.assertIn("agent_job", state)
         queries = []
         recover.restore(queries.append, state, streams)
         self.assertIn("EXISTS (SELECT FROM agent_heartbeat)", queries[0])
+        self.assertIn("EXISTS (SELECT FROM rotation_exchange)", queries[0])
         self.assertNotIn("INSERT INTO agent_heartbeat", queries[0])
+        self.assertNotIn("INSERT INTO rotation_exchange", queries[0])
 
     def test_expiration_requires_a_matching_position(self):
         old = empty()

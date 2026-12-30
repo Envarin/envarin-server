@@ -11,6 +11,12 @@ The [scenario](rotation.dart) initializes an isolated external API-key authority
 
 Read `protocol/secret-rotation.md` in the client checkout for scheduling, the external adapter interface and manual recovery boundaries. Rotation runs on the owner host. Quarkus cannot contact the provider or decrypt the credential.
 
+## Connected rotation controls
+
+Apply [the V21 migration and API grants](../../README.md#customer-operated-agent). With matching builds, run `python3 examples/lab/flutter_check.py ../envarin` to test a separate provider-managed credential. The disposable authority drops a retirement acknowledgement. The owner inspects the failure, recovers the cycle, schedules and cancels an early start, requests emergency rotation, checks consistency and revokes the assignment. The scenario also checks stale, duplicate and unauthorized submissions.
+
+For a current rotation job, the Agent posts a signed encrypted summary to `/v1/agents/sets/{set}/{job}/rotation/report`. The owner reads it through environment health and can post a signed packet to the sibling `rotation/request` endpoint. The Agent fetches a pending packet with its authenticated rotation journal read. Set `ENVARIN_ROTATION_CONTROL=1` on the Agent to accept requests. The server verifies scope, signatures, freshness and the current journal receipt. It cannot decrypt the operation or execute adapters. A successful POST acknowledges queueing only. Wait for the matching signed Agent outcome.
+
 ## Deployment
 
 Apply [V13](../../migrations/V13__secret_rotation.sql) after V12. Upgrade the Rust device, Agent and witness verifier before emitting the first rotation event. The existing runtime role needs two additional permissions.
