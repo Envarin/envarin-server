@@ -26,6 +26,11 @@ The selected relationship must own the project and use the registered environmen
 | POST | Verify the signed schedule, confirmation, suspension or reinstatement |
 | POST /sweep | Process outstanding work in this environment and return the new event count |
 | GET /history/{after} | Return up to 50 decisions and worker events after a project ordinal, starting at zero |
+| GET /recent/{before} | Return up to 50 compact summaries in descending project ordinal order. Zero starts at the newest event. Pass the last ordinal to load older events. |
+
+The connected Flutter dashboard uses the compact endpoint. It includes the owner device or scheduler origin, reason reference, schedule, and counts of bindings, grants and distinct key envelopes. Counts describe the snapshot at decision time. A suspension or automatic retirement applies to that snapshot. The full history endpoint retains the original records and signatures.
+
+Run `python3 -B examples/lab/flutter_check.py ../envarin` after building the server to exercise the connected path in a disposable realm. The check covers non-owner denial, service recertification, mandatory escalation, stale decisions, supplier suspension alongside a separate direct relationship, reinstatement, enforced retirement and history pagination.
 
 The snapshot includes the policy and last decision IDs, due time in epoch microseconds and routing metadata. The user and service keys are scoped to the environment by the database lookup. Service identities persist across rotations. A suspended organization blocks its invitations without disabling the organization globally. A supplier's separate direct grants require their own review. The Agent's encrypted job history, validation reports, delegated pipelines and publication gate check retirement. After reinstatement the old binding stays retired.
 

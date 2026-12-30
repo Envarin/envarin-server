@@ -71,6 +71,25 @@ public class ReviewResource {
         return reply(events);
     }
 
+    /** Newest first for the owner dashboard. Keep the CLI's full forward feed
+     * independent and avoid returning full signatures and inventories here. */
+    @GET @Path("recent/{before}")
+    public Response recent(@PathParam("before") long before) throws Exception {
+        owner();
+        if (before < 0) throw new BadRequestException();
+        return reply(db.rows("""
+                SELECT id,ordinal,environment_id,category,target,action,recorded_us,actor,
+                    mode,period_seconds,grace_seconds,proof->'fields'->>9 AS reason,
+                    jsonb_array_length(snapshot->'bindings') AS bindings,
+                    (SELECT count(*) FROM jsonb_array_elements(snapshot->'bindings') b
+                        WHERE b->>'kind'='grant') AS grants,
+                    (SELECT count(DISTINCT b->>'envelope') FROM jsonb_array_elements(snapshot->'bindings') b)
+                        AS envelopes
+                FROM access_review WHERE environment_id=? AND ordinal < ?
+                ORDER BY ordinal DESC LIMIT 50
+                """,env,before == 0 ? Long.MAX_VALUE : before));
+    }
+
     @POST @Path("sweep")
     public Response sweep() throws Exception {
         owner();
