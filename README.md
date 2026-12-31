@@ -83,7 +83,7 @@ Apply [V23](migrations/V23__invitation_lifetimes.sql) after V22 before upgrading
 - `POST /v1/admin/environments/{env}/invitations` accepts both `acceptHours` (1–720) and `accessDays` (1–3650). The invitation must be accepted before its deadline. Acceptance starts the separate access term in 24-hour days. Existing requests omitting both keep the single 24-hour deadline. Existing records stay unchanged. Set `ENVARIN_MEMBERSHIP_DAYS` (1–3650, default 30) for newly registered memberships. The first expiring membership or invitation limits access. Revocation and suspension still take effect independently.
 - `GET /v1/access` returns `accept_until`, `access_days`, `expires` and `membership_limit`. Timestamps are epoch seconds. The latter two fields describe the invitation deadline in its current state and the earliest known membership cutoff. Renew by issuing a replacement invitation and verifying the device again.
 - `GET /v1/sets/received/{invite}` includes `historical` and `pending`. `GET /v1/sets/{set}/compare/{left}/{right}` checks both invitations under one selected relationship and device, returning two encrypted current views under the set lock. A historical pin or withheld entry prevents comparison. The client checks signed grant IDs, revision, rights and device bindings before local comparison. `secret.compare` requires `secret.name` and is separate from `secret.read`. It never authorizes an export.
-- `GET /v1/sets/{set}/delivery/{env}/{revision}/{source}` returns the published set timestamp and latest export, release issuance, environment report and job report for one environment. Each event has a kind, revision and recorded UTC epoch seconds. Only an export has a format. Absent events mean no record. Issued releases and receipts can refer to inactive releases or earlier revisions. No report outcome, identity, target, key or value is included. This no-store summary is server metadata. Verify signed checks separately on the owner device.
+- `GET /v1/sets/{set}/delivery/{env}/{revision}/{source}` returns the published set timestamp and latest export, supplier deployment confirmation, release issuance, environment report and job report for one environment. Each event has a kind, revision and recorded UTC epoch seconds. Only an export has a format. Absent events mean no record. Issued releases and receipts can refer to inactive releases or earlier revisions. No report outcome, identity, target, key or value is included. This no-store summary is server metadata. Verify signed checks separately on the owner device.
 - Use `owner` as source on the holder device or the exact live grant ID for a recipient. The opt-in signed right `delivery.read` requires `config.read` and allows activity across exporters, including records predating the grant. The API checks the selected relationship and device, environment, grant, review state and current revision. Historical pins and incomplete projections cannot read activity. No migration or implicit grant upgrade is needed. Update participating clients, Agents and server before issuing this right.
 - `GET /v1/sets/{set}/shared-history/{env}/{revision}/{grant}` requires a current, complete share with `history.read`, `delivery.read` and `config.read`. The no-store response follows at most 32 consecutive grants for the same invitation, rights, set and environment, stopping at a manual share, review boundary or delivery gap. The read is audited. Older grant packets remain inaccessible. No key name or entry selector is sent to the API.
 - Each revision contains its UTC publication time, the current display name of the revision signer, the recorded approval threshold and approving display names for this environment, and the most recent matching export format and timestamp if present. The published change must contain the exact revision packet. The supplier who proposed a change cannot count toward its approval threshold. File handoffs for another environment or revision do not count. The client maps the metadata to a local key using change markers inside the signed encrypted projection. These records are for investigation and carry no independent audit proof.
@@ -137,12 +137,27 @@ The publishing client automatically renews eligible following shares after each 
 
 ### Supplier proposals in Flutter
 
-The connected client uses the existing encrypted replacement protocol. The matching API uses schema V25. A write permission covers a kind within a set and environment. Use a separate set to isolate a single allowed entry.
+The connected client uses the existing encrypted replacement protocol. The matching API uses schema V26. A write permission covers a kind within a set and environment. Use a separate set to isolate a single allowed entry.
 
-- `GET /v1/sets/sent/{invite}` returns the latest 100 proposal statuses for the active recipient relationship and device. It returns routing metadata without encrypted views, replacement content, reviewer names or notes.
+- `GET /v1/sets/sent/{invite}` returns the latest 100 proposal statuses for the active recipient relationship and device. It includes the review state, vote totals and required counts for this environment, plus the exact published revision and time when applied. It omits encrypted views, replacement content, reviewer names and notes.
 - `GET /v1/sets/{set}/proposals` lists pending proposals for the holder, including the grant, environment, stale flag and any pending change ID. Inspection verifies the current invitation and grant. The owner client verifies the signed proposal locally.
 - `PUT /v1/sets/{set}/proposals/{proposal}` submits the signed affected revisions. The server checks the supplier environment and grant again and evaluates publication rules excluding the proposer and owner from review. A pending review blocks another application or direct rejection of that proposal. Only publication advances the revision and triggers automatic grant renewal.
 - Run `python3 examples/lab/flutter_check.py ../envarin` to exercise this workflow with disposable accounts.
+
+### Supplier deployment reports
+
+Apply [V26](migrations/V26__supplier_deployments.sql) after V25. Upgrade the clients, server and recovery tools together. Replace any previous table-wide insert permission on the API role as shown in the lab.
+
+```sql
+REVOKE INSERT, UPDATE ON config_export FROM delivery_api;
+GRANT SELECT, INSERT(id,set_id,revision,environment_id,device_id,format,grant_id) ON config_export TO delivery_api;
+GRANT EXECUTE ON FUNCTION confirm_deployment(uuid,uuid,uuid,jsonb) TO delivery_api;
+```
+
+- The opt-in signed right `deployment.confirm` requires `export`, `config.read` and `secret.read`. No grant is upgraded implicitly.
+- `POST /v1/sets/{set}/exports/{revision}/{env}/{format}/{invite}/{grant}` records the successful client handoff against that exact live grant. The existing route without a grant remains available. Legacy and owner exports cannot receive supplier confirmations.
+- `GET /v1/sets/{set}/handoffs/{env}/{revision}/{grant}` lists the 20 latest receipts for this recipient device on that current grant. Append `/{receipt}` and POST the device signature to confirm once. The server verifies the selected relationship, live access, head, format and signature before committing a time and audit event. The API validates the signature. Restrict direct SQL access to the API role accordingly.
+- The delivery summary includes the latest `supplier` event. Shared history includes `confirmed` for the matching revision and environment. These are server summaries of operator reports. Neither file persistence nor runtime state can be inferred from them. No file contents or names are submitted.
 
 ## Shared sets and individual references
 

@@ -27,11 +27,12 @@ record ConfigPacket(List<String> context, String json, String digest) {
                     .maxStringLength(66000).build()).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final Set<String> RIGHTS = Set.of(
-            "config.read", "config.write", "delivery.read", "export", "history.read", "secret.compare", "secret.name", "secret.read", "secret.write");
+            "config.read", "config.write", "delivery.read", "deployment.confirm", "export", "history.read", "secret.compare", "secret.name", "secret.read", "secret.write");
 
     static List<String> rights(String value) {
         var items = List.of(value.split(",", -1));
         if (items.contains("history.read") && !items.contains("delivery.read")) throw new BadRequestException();
+        if (items.contains("deployment.confirm") && !items.contains("export")) throw new BadRequestException();
         if (items.contains("delivery.read") && !items.contains("config.read")) throw new BadRequestException();
         if (items.contains("secret.compare") && (!items.contains("secret.name") || items.contains("secret.read"))) throw new BadRequestException();
         if (items.contains("export") && !items.containsAll(List.of("config.read", "secret.read")))

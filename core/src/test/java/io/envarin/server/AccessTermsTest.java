@@ -18,6 +18,8 @@ class AccessTermsTest {
     @Test void comparisonRequiresNamesButNeverImpliesExport() {
         assertThrows(BadRequestException.class,()->ConfigPacket.rights("config.read,history.read"));
         assertEquals(3,ConfigPacket.rights("config.read,delivery.read,history.read").size());
+        assertThrows(BadRequestException.class,()->ConfigPacket.rights("config.read,deployment.confirm,secret.read"));
+        assertEquals(4,ConfigPacket.rights("config.read,deployment.confirm,export,secret.read").size());
         assertThrows(BadRequestException.class,()->ConfigPacket.rights("delivery.read"));
         assertEquals(2,ConfigPacket.rights("config.read,delivery.read").size());
         assertThrows(BadRequestException.class,()->ConfigPacket.rights("secret.compare"));

@@ -357,6 +357,18 @@ public class ConfigResource {
     public void exported(@PathParam("set") UUID id, @PathParam("version") int version,
                          @PathParam("env") UUID env, @PathParam("format") String format,
                          @PathParam("source") String source) throws Exception {
+        reportExport(id,version,env,format,source,null);
+    }
+
+    @POST @Path("{set}/exports/{version}/{env}/{format}/{source}/{grant}")
+    public void supplierExport(@PathParam("set") UUID id, @PathParam("version") int version,
+                               @PathParam("env") UUID env, @PathParam("format") String format,
+                               @PathParam("source") String source, @PathParam("grant") UUID grant) throws Exception {
+        allow(!"owner".equals(source));
+        reportExport(id,version,env,format,source,grant);
+    }
+
+    private void reportExport(UUID id,int version,UUID env,String format,String source,UUID grant) throws Exception {
         var actor = db.actor(selected);
         boolean holder = "owner".equals(source);
         var set = holder ? owned(id, actor) : lock(id);
@@ -364,16 +376,17 @@ public class ConfigResource {
         if (!holder) {
             var invite = AdminDb.id(source);
             access(set,invite,actor,false);
-            live(set,invite,"export");
+            var row = live(set,invite,"export");
+            current(grant==null || grant.equals(row.get("id")));
             db.one("SELECT id FROM project_invite WHERE id=? AND environment_id=?",invite,env);
         }
         current(version == set.revision());
         db.one("SELECT id FROM project_environment WHERE project_id=? AND id=?", set.project(),env);
         UUID event = UUID.randomUUID();
         db.update("""
-                INSERT INTO config_export(id,set_id,revision,environment_id,device_id,format)
-                VALUES (?,?,?,?,?,?)
-                """,event,id,version,env,actor.device(),format);
+                INSERT INTO config_export(id,set_id,revision,environment_id,device_id,format,grant_id)
+                VALUES (?,?,?,?,?,?,?)
+                """,event,id,version,env,actor.device(),format,grant);
         db.event(actor,"export-reported",event);
     }
 
@@ -386,14 +399,57 @@ public class ConfigResource {
                 """,id));
     }
 
-    private void requireGrant(SetInfo set, UUID env, UUID grant, AdminDb.Actor actor, String permission) throws Exception {
+    private Access requireGrant(SetInfo set, UUID env, UUID grant, AdminDb.Actor actor, String permission) throws Exception {
         var invite = (UUID)db.one("""
                 SELECT g.invitation FROM config_grant g JOIN project_invite i ON i.id=g.invitation
                 WHERE g.set_id=? AND g.id=? AND g.revoked_at IS NULL AND i.environment_id=?
                 """,set.id(),grant,env).get("invitation");
-        access(set,invite,actor,false);
+        var route = access(set,invite,actor,false);
         var row = live(set,invite,permission);
         current(grant.equals(row.get("id")) && !"review".equals(row.get("review")));
+        return route;
+    }
+
+    @GET @Path("{set}/handoffs/{env}/{revision}/{grant}")
+    public Response handoffs(@PathParam("set") UUID id,@PathParam("env") UUID env,
+                             @PathParam("revision") int revision,@PathParam("grant") UUID grant) throws Exception {
+        var actor=db.actor(selected);
+        var set=lock(id);
+        requireGrant(set,env,grant,actor,"deployment.confirm");
+        current(set.revision()==revision);
+        var rows=db.rows("""
+                SELECT id,format,floor(extract(epoch FROM reported_at))::bigint AS reported,
+                    floor(extract(epoch FROM confirmed_at))::bigint AS confirmed
+                FROM config_export WHERE set_id=? AND environment_id=? AND revision=? AND grant_id=? AND device_id=?
+                ORDER BY reported_at DESC,id LIMIT 20
+                """,id,env,revision,grant,actor.device());
+        return reply(Map.of("set",id,"environment",env,"revision",revision,"grant",grant,"exports",rows));
+    }
+
+    @POST @Path("{set}/handoffs/{env}/{revision}/{grant}/{receipt}") @Consumes(APPLICATION_JSON)
+    public void confirmDeployment(@PathParam("set") UUID id,@PathParam("env") UUID env,
+                                  @PathParam("revision") int revision,@PathParam("grant") UUID grant,
+                                  @PathParam("receipt") UUID receipt,byte[] input) throws Exception {
+        var actor=db.actor(selected);
+        var set=lock(id);
+        db.lockReview(env);
+        var route=requireGrant(set,env,grant,actor,"deployment.confirm");
+        current(set.revision()==revision);
+        var row=db.one("""
+                SELECT format,confirmed_at FROM config_export
+                WHERE id=? AND set_id=? AND revision=? AND environment_id=? AND grant_id=? AND device_id=?
+                """,receipt,id,revision,env,grant,actor.device());
+        current(row.get("confirmed_at")==null);
+        var data=ConfigPacket.parse(input,16384);
+        allow(data.isObject() && data.size()==1 && data.has("signature"));
+        var signature=data.get("signature");
+        ChangeControl.verify(route.key("recipient"),signature,"deployment-confirmation",
+                set.project().toString(),id.toString(),env.toString(),Integer.toString(revision),
+                route.invitation().toString(),grant.toString(),receipt.toString(),(String)row.get("format"),
+                route.context().code());
+        current(Boolean.TRUE.equals(db.one("SELECT confirm_deployment(?,?,?,?::jsonb) AS ok",
+                receipt,grant,actor.device(),signature.toString()).get("ok")));
+        db.event(actor,"deployment-confirmed",receipt);
     }
 
     // Always return the same metadata window for this grant, regardless of which
@@ -422,6 +478,8 @@ public class ConfigResource {
                        publisher.display_name AS publisher,
                        (c.requirements->?->>'approvals')::integer AS required,
                        votes.names AS approvers, x.format,
+                       (SELECT floor(extract(epoch FROM max(confirmed_at)))::bigint FROM config_export
+                        WHERE set_id=r.set_id AND revision=r.revision AND environment_id=?) AS confirmed,
                        floor(extract(epoch FROM x.reported_at))::bigint AS exported
                 FROM chain h JOIN config_revision r USING(set_id,revision)
                 JOIN member_device signer ON signer.fingerprint=r.packet->'context'->>3
@@ -441,7 +499,7 @@ public class ConfigResource {
                     ORDER BY reported_at DESC,id LIMIT 1
                 ) x ON true
                 ORDER BY r.revision DESC
-                """,grant,id,revision-32,env,env.toString(),set.project(),id.toString(),env,env);
+                """,grant,id,revision-32,env,env.toString(),env,set.project(),id.toString(),env,env);
         current(!rows.isEmpty());
         for (var row : rows) row.put("approvers",JSON.readTree((String)row.get("approvers")));
         db.event(actor,"config-read",id);
@@ -470,12 +528,15 @@ public class ConfigResource {
                     UNION ALL
                     SELECT 'export',revision,reported_at,format,id FROM config_export WHERE set_id=? AND environment_id=?
                     UNION ALL
+                    SELECT 'supplier',revision,confirmed_at,NULL,id FROM config_export
+                        WHERE set_id=? AND environment_id=? AND confirmed_at IS NOT NULL
+                    UNION ALL
                     SELECT 'release',revision,created_at,NULL,id FROM releases
                     UNION ALL
                     SELECT c.mode,r.revision,w.received_at,NULL,w.nonce FROM releases r
                         JOIN report_challenge c ON c.release_id=r.id JOIN workload_report w ON w.nonce=c.nonce
                 ) activity ORDER BY kind,stamp DESC,ref
-                """,id,env,id,revision,id,env);
+                """,id,env,id,revision,id,env,id,env);
         db.event(actor,"config-read",id);
         return reply(Map.of("project",set.project(),"set",id,"environment",env,
                 "revision",revision,"source",source,"events",events));
@@ -913,12 +974,32 @@ public class ConfigResource {
                 SELECT p.id,p.kind,p.created_at::text AS created,g.set_id,g.revision,
                     CASE WHEN p.state<>'pending' THEN p.state
                          WHEN g.revoked_at IS NOT NULL OR g.revision<>s.head THEN 'stale'
-                         WHEN EXISTS (SELECT FROM config_change c WHERE c.proposal=p.id AND c.state='pending')
-                            THEN 'review'
-                         ELSE 'pending' END AS status
+                         WHEN review.state='pending' THEN 'review'
+                         ELSE 'pending' END AS status,
+                    review.state AS review_state,
+                    (review.rule->>'approvals')::int AS required,
+                    (review.rule->>'internal')::int AS internal_required,
+                    votes.approved,votes.internal_approved,
+                    published.revision AS published_revision,
+                    floor(extract(epoch FROM published.created_at))::bigint AS published
                 FROM config_proposal p JOIN config_grant g ON g.id=p.grant_id
                 JOIN config_set s ON s.id=g.set_id JOIN project_invite i ON i.id=g.invitation
                 JOIN project_environment e ON e.id=i.environment_id
+                JOIN project pr ON pr.id=s.project_id
+                LEFT JOIN LATERAL (
+                    SELECT c.id,c.state,c.requirements->i.environment_id::text AS rule
+                    FROM config_change c WHERE c.proposal=p.id AND c.target=s.id AND c.project_id=s.project_id
+                    ORDER BY (c.state='published') DESC,(c.state='pending') DESC,c.created_at DESC,c.id LIMIT 1
+                ) review ON true
+                LEFT JOIN LATERAL (
+                    SELECT count(*)::int AS approved,
+                        count(*) FILTER (WHERE reviewer.organization_id=pr.organization_id)::int AS internal_approved
+                    FROM change_vote v JOIN project_invite reviewer ON reviewer.id=v.invitation
+                    WHERE v.change_id=review.id AND v.environment_id=i.environment_id AND v.decision='approve'
+                ) votes ON true
+                LEFT JOIN config_revision published ON p.state='applied' AND published.set_id=s.id
+                    AND published.revision=g.revision+1
+                    AND split_part(published.packet->'context'->>5,':',1)=p.id::text
                 WHERE g.invitation=? AND e.project_id=s.project_id AND e.owner_device=s.holder
                 ORDER BY p.created_at DESC,p.id LIMIT 100
                 """,invite));

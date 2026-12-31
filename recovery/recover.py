@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline PostgreSQL backup and recovery for Envarin schema V25. Connection settings come from libpq."""
+"""Offline PostgreSQL backup and recovery for Envarin schema V26. Connection settings come from libpq."""
 import argparse
 import getpass
 import hashlib
@@ -348,12 +348,12 @@ def restore(execute, state, streams, *, exercise=False):
     # evidence, inside the transaction. An exception aborts the entire restore.
     for table in TABLES:
         expected = literal(encode(sorted(state[table])))
-        if table == "project":
-            # Cast missing recovery fields to NULL on earlier archives.
+        if table in ("project", "config_export"):
+            # Cast missing recovery and supplier fields to NULL on earlier archives.
             expected = f"""(SELECT coalesce(jsonb_agg(row_text ORDER BY row_text COLLATE "C"),'[]')
                 FROM (SELECT (fields || value::jsonb)::text row_text
                     FROM jsonb_array_elements_text({expected})
-                    CROSS JOIN (SELECT to_jsonb(p) AS fields FROM jsonb_populate_record(NULL::project,'{{}}') p) defaults) migrated)"""
+                    CROSS JOIN (SELECT to_jsonb(p) AS fields FROM jsonb_populate_record(NULL::{table},'{{}}') p) defaults) migrated)"""
         if table == "project_invite":
             # V19–22 archives predate the optional terms. Normalize missing
             # fields to NULL without extending any historical deadline.

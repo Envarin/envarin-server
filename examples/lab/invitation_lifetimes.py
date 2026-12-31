@@ -45,7 +45,7 @@ def test():
     def target(query):
         return run.sql("\\connect rehearsal\n" + query)
 
-    target(old + "\n" + scripts[23] + "\n" + scripts[24] + "\n" + scripts[25])
+    target(old + "\n" + scripts[23] + "\n" + scripts[24] + "\n" + scripts[25] + "\n" + scripts[26])
     recover.restore(target, legacy, streams, exercise=True)
     state, streams = recover.capture(run.sql)
     recover.restore(target, state, streams, exercise=True)
@@ -70,7 +70,18 @@ def test():
     run.sql("UPDATE project SET recovery_schedule=recovery_schedule-'retry'")
     assert run.sql("SELECT recovery_sweep(NULL)") == '1'
     assert run.sql("SELECT recovery_request->>'nonce' FROM project") != opened
+    # Archive a real pre-upgrade export with an existing witness frame.
+    run.sql("""
+        INSERT INTO config_set SELECT gen_random_uuid(),p.id,d.id,1,'opaque' FROM project p,member_device d;
+        INSERT INTO config_revision(set_id,revision,packet,digest) SELECT id,1,'{}','opaque' FROM config_set;
+        INSERT INTO config_export(id,set_id,revision,environment_id,device_id,format)
+            SELECT gen_random_uuid(),s.id,1,e.id,s.holder,'dotenv' FROM config_set s,project_environment e;
+        INSERT INTO administration_event(issuer,subject,action,resource_id)
+            SELECT 'test','owner','export-reported',id FROM config_export;
+    """)
     scheduled, frames = recover.capture(run.sql)
+    run.sql(scripts[26])
+    assert recover.capture(run.sql)[1] == frames
     recover.continuity(protected, scheduled)
     recover.validate_coverage(scheduled, frames)
     forged = dict(scheduled, project=[row.replace('sealed', 'changed') for row in scheduled["project"]])
@@ -87,7 +98,8 @@ def test():
     assert target("""SELECT recovery_required AND recovery_request IS NULL
                      AND continuity->>'marker'='sealed' AND recovery_exercise->>'marker'='receipt'
                      FROM project;""") == 't'
-    print("PASS  V22 and V23 rehearsals, V24 coverage, V25 schedule retained and pending approvals discarded")
+    assert target("SELECT grant_id IS NULL AND confirmation IS NULL AND confirmed_at IS NULL FROM config_export") == 't'
+    print("PASS  V22–26 restores preserve deadlines, coverage, schedule and legacy export evidence")
 
 
 if __name__ == "__main__":
