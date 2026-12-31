@@ -386,6 +386,69 @@ public class ConfigResource {
                 """,id));
     }
 
+    private void requireGrant(SetInfo set, UUID env, UUID grant, AdminDb.Actor actor, String permission) throws Exception {
+        var invite = (UUID)db.one("""
+                SELECT g.invitation FROM config_grant g JOIN project_invite i ON i.id=g.invitation
+                WHERE g.set_id=? AND g.id=? AND g.revoked_at IS NULL AND i.environment_id=?
+                """,set.id(),grant,env).get("invitation");
+        access(set,invite,actor,false);
+        var row = live(set,invite,permission);
+        current(grant.equals(row.get("id")) && !"review".equals(row.get("review")));
+    }
+
+    // Always return the same metadata window for this grant, regardless of which
+    // entry was selected locally. Never return retired views, notes or vote packets.
+    @GET @Path("{set}/shared-history/{env}/{revision}/{grant}")
+    public Response sharedHistory(@PathParam("set") UUID id, @PathParam("env") UUID env,
+                                  @PathParam("revision") int revision, @PathParam("grant") UUID grant) throws Exception {
+        var actor = db.actor(selected);
+        var set = lock(id);
+        requireGrant(set,env,grant,actor,"history.read");
+        current(set.revision()==revision);
+        var rows = db.rows("""
+                WITH RECURSIVE chain AS (
+                    SELECT g.set_id,g.invitation,g.rights,g.revision,d.packet->'context'->>10 AS parent
+                    FROM config_grant g LEFT JOIN distribution_event d ON d.grant_id=g.id
+                    WHERE g.id=? AND g.set_id=? AND g.revoked_at IS NULL
+                    UNION ALL
+                    SELECT g.set_id,g.invitation,g.rights,g.revision,d.packet->'context'->>10
+                    FROM chain h JOIN config_grant g ON g.id=nullif(h.parent,'manual')::uuid
+                    JOIN distribution_event d ON d.grant_id=g.id
+                    WHERE g.set_id=h.set_id AND g.invitation=h.invitation AND g.rights=h.rights
+                      AND g.revision=h.revision-1 AND g.revision>?
+                      AND d.environment_id=? AND d.packet->'context'->>12='clear'
+                )
+                SELECT r.revision, floor(extract(epoch FROM r.created_at))::bigint AS published,
+                       publisher.display_name AS publisher,
+                       (c.requirements->?->>'approvals')::integer AS required,
+                       votes.names AS approvers, x.format,
+                       floor(extract(epoch FROM x.reported_at))::bigint AS exported
+                FROM chain h JOIN config_revision r USING(set_id,revision)
+                JOIN member_device signer ON signer.fingerprint=r.packet->'context'->>3
+                JOIN membership publisher ON publisher.id=signer.membership_id
+                LEFT JOIN config_change c ON c.project_id=? AND c.author=signer.id AND c.state='published'
+                    AND c.body->'updates'->?=r.packet
+                LEFT JOIN LATERAL (
+                    SELECT coalesce(json_agg(m.display_name ORDER BY v.decided_at,v.invitation),'[]')::text AS names
+                    FROM change_vote v JOIN project_invite i ON i.id=v.invitation AND i.environment_id=v.environment_id
+                        AND i.subject=v.subject AND i.issuer=v.issuer
+                    JOIN membership m ON m.id=i.recipient
+                    WHERE v.change_id=c.id AND v.environment_id=? AND v.decision='approve'
+                ) votes ON true
+                LEFT JOIN LATERAL (
+                    SELECT format,reported_at FROM config_export
+                    WHERE set_id=r.set_id AND revision=r.revision AND environment_id=?
+                    ORDER BY reported_at DESC,id LIMIT 1
+                ) x ON true
+                ORDER BY r.revision DESC
+                """,grant,id,revision-32,env,env.toString(),set.project(),id.toString(),env,env);
+        current(!rows.isEmpty());
+        for (var row : rows) row.put("approvers",JSON.readTree((String)row.get("approvers")));
+        db.event(actor,"config-read",id);
+        return reply(Map.of("project",set.project(),"set",id,"environment",env,
+                "revision",revision,"grant",grant,"revisions",rows));
+    }
+
     // Only the latest activity per kind. Report contents are encrypted for the holder.
     @GET @Path("{set}/delivery/{env}/{revision}/{source}")
     public Response delivery(@PathParam("set") UUID id, @PathParam("env") UUID env,
@@ -393,16 +456,7 @@ public class ConfigResource {
         var actor = db.actor(selected);
         boolean holder = "owner".equals(source);
         var set = holder ? owned(id,actor) : lock(id);
-        if (!holder) {
-            var grant = AdminDb.id(source);
-            var invite = (UUID)db.one("""
-                    SELECT g.invitation FROM config_grant g JOIN project_invite i ON i.id=g.invitation
-                    WHERE g.set_id=? AND g.id=? AND g.revoked_at IS NULL AND i.environment_id=?
-                    """,id,grant,env).get("invitation");
-            access(set,invite,actor,false);
-            var row = live(set,invite,"delivery.read");
-            current(grant.equals(row.get("id")) && !"review".equals(row.get("review")));
-        }
+        if (!holder) requireGrant(set,env,AdminDb.id(source),actor,"delivery.read");
         current(set.revision()==revision);
         db.one("SELECT id FROM project_environment WHERE project_id=? AND id=?",set.project(),env);
         var events = db.rows("""
