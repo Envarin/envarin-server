@@ -207,11 +207,9 @@ public class AdminResource {
     @POST @Path("organizations/{org}/projects") @Consumes(APPLICATION_JSON)
     public Object createProject(@PathParam("org") UUID org,Label label) throws SQLException {
         var actor=db.actor(selected);
-        db.owner(actor,org);
         if (label==null) throw new BadRequestException();
         UUID project=UUID.randomUUID();
-        db.update("INSERT INTO project(id,organization_id,name) VALUES (?,?,?)",project,org,name(label.name()));
-        db.event(actor,"create-project",project);
+        db.createProject(actor,org,project,label.name(),false);
         return Map.of("id",project);
     }
 
@@ -246,12 +244,7 @@ public class AdminResource {
         if (label==null) throw new BadRequestException();
         if (Boolean.TRUE.equals(db.one("SELECT continuity IS NOT NULL OR recovery_required AS protected FROM project WHERE id=?",project).get("protected")))
             throw new ClientErrorException(412);
-        UUID environment=UUID.randomUUID();
-        db.update("""
-                INSERT INTO project_environment(id,project_id,name,owner_device) VALUES (?,?,?,?)
-                ON CONFLICT DO NOTHING
-                """,environment,project,name(label.name()),actor.device());
-        db.event(actor,"create-environment",environment);
+        UUID environment=db.createEnvironment(actor,project,label.name());
         return Map.of("id",environment);
     }
 

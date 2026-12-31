@@ -99,6 +99,16 @@ Apply [V23](migrations/V23__invitation_lifetimes.sql) after V22 before upgrading
 
 Run `python3 -B examples/lab/invitation_lifetimes.py` from the server checkout for a disposable PostgreSQL test of the V22 upgrade, legacy restoration and accepted V23 deadlines.
 
+## Guided first project
+
+Use the matching connected client and server on V27. This workflow needs no new migration or database grants. Organization creation and proof of device enrollment still use the existing membership endpoints. The customer needs an interactive Keycloak account.
+
+`POST /v1/sets/first-project/{org}` requires an active selected owner device. The client submits exactly five fields. The `project` and `set` UUIDs are generated before local encryption. The `name` field labels the project, `environments` lists 1–12 distinct labels, and `packet` carries a signed initial revision. Base and Base configuration are reserved. Environment uniqueness ignores ASCII case. The API receives neither the plaintext set title nor configuration entries.
+
+The transaction serializes guided and manual creation by organization. It rejects a second first project (including archived predecessors) with 409. It assigns environments to the enrolled device, checks the usual revision signature, holder, context and capacity, and writes the normal project, environment and revision events. Any failure rolls back the entire project. Organization enrollment is separate and survives a cancelled setup. The response includes project and set IDs, revision 1 and an environment name-to-ID map. Refresh the project list after an uncertain response.
+
+Run `python3 examples/lab/flutter_check.py ../envarin` to exercise rollback on duplicate labels or an invalid packet, owner authorization, replay refusal and reopening the encrypted set after a new login.
+
 ## Notifications and reminders
 
 Apply [V27](migrations/V27__notifications.sql) after V26 and upgrade the API, client and restore tools together. In addition to existing lab privileges, grant the API role the following access.

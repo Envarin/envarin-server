@@ -47,6 +47,27 @@ class AdminDb {
                 organization,actor.membership());
     }
 
+    void createProject(Actor actor, UUID org, UUID project, String label, boolean first) throws SQLException {
+        owner(actor,org);
+        // Order manual and guided creation across tabs and owner devices.
+        one("SELECT pg_advisory_xact_lock(hashtextextended(?,0)) AS locked","envarin-projects/"+org);
+        if (first && !rows("SELECT id FROM project WHERE organization_id=? LIMIT 1",org).isEmpty())
+            throw new ClientErrorException(409);
+        update("INSERT INTO project(id,organization_id,name) VALUES (?,?,?) ON CONFLICT DO NOTHING",
+                project,org,name(label));
+        event(actor,"create-project",project);
+    }
+
+    UUID createEnvironment(Actor actor, UUID project, String label) throws SQLException {
+        var environment=UUID.randomUUID();
+        update("""
+                INSERT INTO project_environment(id,project_id,name,owner_device) VALUES (?,?,?,?)
+                ON CONFLICT DO NOTHING
+                """,environment,project,name(label),actor.device());
+        event(actor,"create-environment",environment);
+        return environment;
+    }
+
     void event(Actor actor, String action, UUID resource) throws SQLException {
         update("""
                 INSERT INTO administration_event(issuer,subject,membership_id,device_id,action,resource_id)

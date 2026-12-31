@@ -324,6 +324,11 @@ public class ConfigResource {
     @POST @Path("projects/{project}/{set}") @Consumes(APPLICATION_JSON)
     public Response create(@PathParam("project") UUID project,@PathParam("set") UUID id,byte[] input) throws Exception {
         var actor = db.actor(selected);
+        initialize(actor,project,id,input);
+        return reply(Map.of("set",id,"revision",1));
+    }
+
+    private void initialize(AdminDb.Actor actor, UUID project, UUID id, byte[] input) throws Exception {
         writeLock(project,actor);
         var body=ConfigPacket.parse(input,512*1024);
         if (body.has("coverage")) input=JSON.writeValueAsBytes(body.path("payload"));
@@ -332,7 +337,34 @@ public class ConfigResource {
         cover(project,actor,body.get("coverage"),false);
         checkCapacity(project,actor.device());
         control.invalidate(project,actor.device());
-        return reply(Map.of("set",id,"revision",1));
+    }
+
+    // The device chooses IDs before encryption. The existing revision verifier
+    // binds both IDs to this device. All writes and audit events roll back together.
+    @POST @Path("first-project/{org}") @Consumes(APPLICATION_JSON)
+    public Response firstProject(@PathParam("org") UUID org, byte[] input) throws Exception {
+        var actor=db.actor(selected);
+        var body=ConfigPacket.parse(input,512*1024);
+        var names=body.path("environments");
+        var packet=body.path("packet");
+        if (!body.isObject() || body.size()!=5 || !names.isArray() || names.isEmpty() || names.size()>12
+                || !packet.isObject() || packet.has("coverage")) throw new BadRequestException();
+        var project=AdminDb.id(body.path("project").textValue());
+        var set=AdminDb.id(body.path("set").textValue());
+        if (project.equals(set)) throw new BadRequestException();
+        var title=AdminDb.name(body.path("name").textValue());
+        if (!title.equals(title.strip())) throw new BadRequestException();
+        var environments=new TreeMap<String,UUID>(String.CASE_INSENSITIVE_ORDER);
+        db.createProject(actor,org,project,title,true);
+        for (var entry:names) {
+            var name=AdminDb.name(entry.textValue());
+            if (!name.equals(name.strip()) || name.equalsIgnoreCase("base")
+                    || name.equalsIgnoreCase("base configuration") || environments.containsKey(name))
+                throw new BadRequestException();
+            environments.put(name,db.createEnvironment(actor,project,name));
+        }
+        initialize(actor,project,set,JSON.writeValueAsBytes(packet));
+        return reply(Map.of("project",project,"set",set,"revision",1,"environments",environments));
     }
 
     @GET @Path("projects/{project}")
