@@ -386,6 +386,47 @@ public class ConfigResource {
                 """,id));
     }
 
+    // Only the latest activity per kind. Report contents are encrypted for the holder.
+    @GET @Path("{set}/delivery/{env}/{revision}/{source}")
+    public Response delivery(@PathParam("set") UUID id, @PathParam("env") UUID env,
+                             @PathParam("revision") int revision, @PathParam("source") String source) throws Exception {
+        var actor = db.actor(selected);
+        boolean holder = "owner".equals(source);
+        var set = holder ? owned(id,actor) : lock(id);
+        if (!holder) {
+            var grant = AdminDb.id(source);
+            var invite = (UUID)db.one("""
+                    SELECT g.invitation FROM config_grant g JOIN project_invite i ON i.id=g.invitation
+                    WHERE g.set_id=? AND g.id=? AND g.revoked_at IS NULL AND i.environment_id=?
+                    """,id,grant,env).get("invitation");
+            access(set,invite,actor,false);
+            var row = live(set,invite,"delivery.read");
+            current(grant.equals(row.get("id")) && !"review".equals(row.get("review")));
+        }
+        current(set.revision()==revision);
+        db.one("SELECT id FROM project_environment WHERE project_id=? AND id=?",set.project(),env);
+        var events = db.rows("""
+                WITH releases AS (
+                    SELECT id,revision,created_at FROM config_release WHERE set_id=? AND environment_id=?
+                )
+                SELECT DISTINCT ON (kind) kind,revision,floor(extract(epoch FROM stamp))::bigint AS recorded,format
+                FROM (
+                    SELECT 'published' AS kind,revision,created_at AS stamp,NULL::text AS format,set_id AS ref
+                        FROM config_revision WHERE set_id=? AND revision=?
+                    UNION ALL
+                    SELECT 'export',revision,reported_at,format,id FROM config_export WHERE set_id=? AND environment_id=?
+                    UNION ALL
+                    SELECT 'release',revision,created_at,NULL,id FROM releases
+                    UNION ALL
+                    SELECT c.mode,r.revision,w.received_at,NULL,w.nonce FROM releases r
+                        JOIN report_challenge c ON c.release_id=r.id JOIN workload_report w ON w.nonce=c.nonce
+                ) activity ORDER BY kind,stamp DESC,ref
+                """,id,env,id,revision,id,env);
+        db.event(actor,"config-read",id);
+        return reply(Map.of("project",set.project(),"set",id,"environment",env,
+                "revision",revision,"source",source,"events",events));
+    }
+
     @GET @Path("{set}/history")
     public Response history(@PathParam("set") UUID id) throws Exception {
         var owner=owned(id,db.actor(selected));
