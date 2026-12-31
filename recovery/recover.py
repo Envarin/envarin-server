@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline PostgreSQL backup and recovery for Envarin schema V26. Connection settings come from libpq."""
+"""Offline PostgreSQL backup and recovery for Envarin schema V27. Connection settings come from libpq."""
 import argparse
 import getpass
 import hashlib
@@ -19,6 +19,7 @@ config_proposal config_release report_challenge workload_report config_export
 change_policy change_reviewer config_change change_vote agent_job schema_pipeline
 schema_submission administration_event audit_reader audit_cursor audit_control audit_index access_review secret_rotation workload_trust fleet_event contact_alias distribution_event""".split()
 TRANSIENT = ["selected_identity", "selection_challenge", "quote_challenge", "trust_seen", "trust_monitor", "agent_heartbeat", "rotation_exchange"]
+INBOX = ["notification_channel", "notification_state", "notification_preferences"]
 IDENTITIES = {"delivery_event": "id", "administration_event": "sequence", "change_policy": "version"}
 PROFILE = "envarin.poc/postgres-v19/1"
 LIMIT = 45 * 1024 * 1024
@@ -101,7 +102,9 @@ def capture(execute):
     fields.extend([f"'streams',({STREAMS})", f"'schema',({SCHEMA})"])
     query = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n" + SETTINGS
     data = json.loads(execute(query + "SELECT jsonb_build_object(" + ",".join(fields) + "); COMMIT;"))
-    require(sorted(data.pop("schema") or []) == sorted(TABLES + TRANSIENT), "Unexpected database schema")
+    # V26 and earlier do not have device-specific inbox state.
+    require(sorted(data.pop("schema") or []) in (sorted(TABLES + TRANSIENT), sorted(TABLES + TRANSIENT + INBOX)),
+            "Unexpected database schema")
     streams = data.pop("streams")
     return data, streams
 
@@ -311,7 +314,7 @@ def attest(device, witnesses, state, old, max_age, backup_pin):
 def restore(execute, state, streams, *, exercise=False):
     # No live endpoint, no truncate and no SQL from a backup. Reconcile all
     # changes in memory first so expired rows never reach the destination.
-    tables = TABLES + TRANSIENT
+    tables = TABLES + TRANSIENT + INBOX
     query = ["BEGIN;", SETTINGS, "LOCK TABLE " + ",".join(tables) + " IN ACCESS EXCLUSIVE MODE;"]
     empty = " OR ".join(f"EXISTS (SELECT FROM {table})" for table in tables)
     needs_coverage = any(row.get("recovery_required") or row.get("continuity") is not None for row in rows(state, "project"))

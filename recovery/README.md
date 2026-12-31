@@ -1,12 +1,14 @@
 # Recover an Envarin PostgreSQL database
 
-This offline proof of concept uses PostgreSQL 17, the Envarin schema at migration V26, Python 3, `psql` and a matching native `envarin-device`. Use synthetic data. Run from the server checkout. The normal Quarkus service and Keycloak are unnecessary for restoration.
+This offline proof of concept uses PostgreSQL 17, the Envarin schema at migration V27, Python 3, `psql` and a matching native `envarin-device`. Use synthetic data. Run from the server checkout. The normal Quarkus service and Keycloak are unnecessary for restoration.
 
 This guide documents the single-device format. See [managed backups](managed.md) for threshold recovery, scheduling and expiration.
 
+V27 rebuilds notifications from current authorization and workflow data. The backup omits preferences, read and snooze records and route leases. The target must have all three tables empty. Keep optional delivery workers stopped during restoration, then provision fresh routes. Each user must opt in again. Existing tasks can appear unread.
+
 V26 preserves supplier export grants and signed deployment reports. Earlier exports keep null grant and confirmation fields, preserving their audit commitments. Run `python3 examples/lab/invitation_lifetimes.py` to check legacy evidence across migration and restoration.
 
-V25 persists the exercise interval, deadline and retry time across restore. Use V26 for protected backups. The backup verifier compares the current capsule with the latest witnessed coverage commitment. Pending approvals are discarded. A protected V24 archive restored directly to V25 gets a new coverage event after the historical head has been verified. Obtain a fresh witness checkpoint before the next backup.
+V25 persists the exercise interval, deadline and retry time across restore. Use V27 for protected backups. The backup verifier compares the current capsule with the latest witnessed coverage commitment. Pending approvals are discarded. A protected V24 archive restored directly to V25 gets a new coverage event after the historical head has been verified. Obtain a fresh witness checkpoint before the next backup.
 
 V24 stores the customer recovery plan, sealed standby and exercise receipt with the project. The restore verifies the full archive, then discards pending custodian requests before commit. Start a fresh request after a database restore. Keep the offline customer card and both passwords separately. The database backup alone cannot replace the owner's device.
 
@@ -72,7 +74,7 @@ chain=(--chain "$STORE/base.enc" "$STORE/change-1.enc" --latest "$LATEST_DIGEST"
 python3 recovery/recover.py verify "${common[@]}" "${chain[@]}"
 ```
 
-Use a new isolated PostgreSQL database. Apply the same trusted V1–V26 migrations and keep the API disconnected. The target must have empty application tables. The command never truncates an existing database. Compare with the most recent independent project evidence before proceeding. If newer decisions exist, obtain the matching recovery chain. Do not select an older digest to bypass a rejection.
+Use a new isolated PostgreSQL database. Apply the same trusted V1–V27 migrations and keep the API disconnected. The target must have empty application tables. The command never truncates an existing database. Compare with the most recent independent project evidence before proceeding. If newer decisions exist, obtain the matching recovery chain. Do not select an older digest to bypass a rejection.
 
 ```bash
 PGSERVICE=envarin_isolated_target python3 recovery/recover.py restore \
@@ -90,7 +92,7 @@ One transaction locks the destination, checks emptiness, suspends only the audit
 
 ## Boundaries
 
-- This version handles a single installation with V26 application tables. Keycloak, database roles, grants, application binaries, customer vaults, witness files, external receipts and deployment infrastructure require separate recovery plans.
+- This version handles a single installation with V27 application tables. Keycloak, database roles, grants, application binaries, customer vaults, witness files, external receipts and deployment infrastructure require separate recovery plans.
 - The trusted register establishes freshness. Replacing it and all independent archives with older copies can conceal rollback. An unsigned change outside the witnessed stream depends on capture by the customer-operated recovery process.
 - The tool holds the reconstructed state in memory. The native device accepts up to 32 MiB of plaintext package input and 45 MiB of sealed input. The project witness has its own 64 MiB limit. Large installations need a streaming design.
 - Old encrypted packages can still contain previously retained evidence. Restore removes expired rows from the effective state. The managed format adds backup holds, approved expiration and multi-administrator recovery. Storage replicas, media destruction and key rotation remain separate work.

@@ -45,7 +45,7 @@ def test():
     def target(query):
         return run.sql("\\connect rehearsal\n" + query)
 
-    target(old + "\n" + scripts[23] + "\n" + scripts[24] + "\n" + scripts[25] + "\n" + scripts[26])
+    target(old + "\n" + scripts[23] + "\n" + scripts[24] + "\n" + scripts[25] + "\n" + scripts[26] + "\n" + scripts[27])
     recover.restore(target, legacy, streams, exercise=True)
     state, streams = recover.capture(run.sql)
     recover.restore(target, state, streams, exercise=True)
@@ -81,7 +81,20 @@ def test():
     """)
     scheduled, frames = recover.capture(run.sql)
     run.sql(scripts[26])
-    assert recover.capture(run.sql)[1] == frames
+    run.sql(scripts[27])
+    assert run.sql("SELECT count(*) FROM notification_dispatch") == '0'
+    run.sql("""
+        INSERT INTO notification_channel SELECT membership_id,id,'email',gen_random_uuid(),now()+interval '1 minute'
+            FROM member_device;
+        INSERT INTO notification_preferences SELECT membership_id,device_id,'access',14,binding,NULL
+            FROM notification_channel;
+        INSERT INTO notification_state SELECT membership_id,device_id,repeat('a',64),true,NULL,now()
+            FROM notification_channel;
+    """)
+    current, current_frames = recover.capture(run.sql)
+    assert current_frames == frames
+    assert not set(current).intersection(recover.INBOX)
+    recover.restore(target, current, current_frames, exercise=True)
     recover.continuity(protected, scheduled)
     recover.validate_coverage(scheduled, frames)
     forged = dict(scheduled, project=[row.replace('sealed', 'changed') for row in scheduled["project"]])
@@ -92,6 +105,8 @@ def test():
     else:
         raise AssertionError("Mismatched recovery material was accepted")
     recover.restore(target, scheduled, frames)
+    for table in recover.INBOX:
+        assert target(f"SELECT count(*) FROM {table}") == '0'
     assert target("SELECT recovery_schedule->>'days' FROM project") == '7'
     assert target("SELECT recovery_sweep(NULL)") == '0'
     assert target(deadline) == before
@@ -99,7 +114,7 @@ def test():
                      AND continuity->>'marker'='sealed' AND recovery_exercise->>'marker'='receipt'
                      FROM project;""") == 't'
     assert target("SELECT grant_id IS NULL AND confirmation IS NULL AND confirmed_at IS NULL FROM config_export") == 't'
-    print("PASS  V22–26 restores preserve deadlines, coverage, schedule and legacy export evidence")
+    print("PASS  V22–27 restores preserve deadlines, coverage, schedule and legacy export evidence")
 
 
 if __name__ == "__main__":

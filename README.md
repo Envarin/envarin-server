@@ -99,6 +99,24 @@ Apply [V23](migrations/V23__invitation_lifetimes.sql) after V22 before upgrading
 
 Run `python3 -B examples/lab/invitation_lifetimes.py` from the server checkout for a disposable PostgreSQL test of the V22 upgrade, legacy restoration and accepted V23 deadlines.
 
+## Notifications and reminders
+
+Apply [V27](migrations/V27__notifications.sql) after V26 and upgrade the API, client and restore tools together. In addition to existing lab privileges, grant the API role the following access.
+
+```sql
+GRANT SELECT ON notification_inbox,notification_channel TO delivery_api;
+GRANT SELECT,INSERT,UPDATE ON notification_preferences,notification_state TO delivery_api;
+```
+
+All endpoints require the active relationship header and selected device. The inbox is a live projection of authorized workflow metadata. It stores no copies of event bodies, entry names, values or decrypted changes. Business actions still go through their normal endpoints.
+
+- `GET /v1/notifications` returns the device, membership, settings, active route IDs and current reminders. Refresh after mutations. Approval readiness reflects recorded votes. Verify the change before publishing. Proposal outcomes use the last 30 days of submissions. The runtime check prompt lasts five minutes and carries no verdict.
+- `PUT /v1/notifications/preferences` replaces all settings. Supply `topics` as a unique subset of `proposals`, `approvals`, `publication`, `access`, `deployment`, `checks`, plus `days` as 1, 7, 14 or 30 and both `email` and `webhook` as null or a currently available binding UUID. Defaults are all topics, seven days and no external delivery. An empty array mutes everything.
+- `POST /v1/notifications/{notice}/{action}` accepts `read`, `unread`, `hour` or `tomorrow` (24 hours). Read and unread clear snooze. A stale or inaccessible identifier returns 409. Authorization and expiry still apply at wake time.
+- The API cannot register destinations. Optional delivery services provision expiring bindings separately. Only a live, opted-in binding can see eligible unread items through the dispatch view. The view excludes runtime checks. Keep delivery privileges separate from the API role.
+
+Run `python3 examples/lab/flutter_check.py ../envarin` to exercise the connected API with synthetic identities, including cross-relationship refusal, snooze, topic filtering, proposal decisions and deployment reports.
+
 ## Backup and secure restoration
 
 The [recovery guide](recovery/README.md) covers encrypted PostgreSQL backups, incremental recovery checkpoints, independent rollback detection and an isolated restore drill. The [managed workflow](recovery/managed.md) adds threshold approvals, scheduled captures, periodic exercises and authorized expiration of closed backup chains. [Backup key rotation](recovery/managed.md#rotate-backup-keys) covers custodian changes, compromised devices and verified suite migration. The full lab exercises both recovery paths with synthetic data.
@@ -145,7 +163,7 @@ The publishing client automatically renews eligible following shares after each 
 
 ### Supplier proposals in Flutter
 
-The connected client uses the existing encrypted replacement protocol. The matching API uses schema V26. A write permission covers a kind within a set and environment. Use a separate set to isolate a single allowed entry.
+The connected client uses the existing encrypted replacement protocol. The matching API uses schema V27. A write permission covers a kind within a set and environment. Use a separate set to isolate a single allowed entry.
 
 - `GET /v1/sets/sent/{invite}` returns the latest 100 proposal statuses for the active recipient relationship and device. It includes the review state, vote totals and required counts for this environment, plus the exact published revision and time when applied. It omits encrypted views, replacement content, reviewer names and notes.
 - `GET /v1/sets/{set}/proposals` lists pending proposals for the holder, including the grant, environment, stale flag and any pending change ID. Inspection verifies the current invitation and grant. The owner client verifies the signed proposal locally.
