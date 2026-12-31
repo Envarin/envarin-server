@@ -343,6 +343,14 @@ public class ConfigResource {
                 project,actor.device()));
     }
 
+    @GET @Path("projects/{project}/dashboard")
+    public Response dashboard(@PathParam("project") UUID project) throws Exception {
+        var actor = db.actor(selected);
+        owner(actor, project);
+        lockGraph(project, actor.device());
+        return reply(OwnerDashboard.read(db, project, actor.device()));
+    }
+
     // Only the active holder receives its own encrypted heads. Environment
     // applicability is evaluated inside the owner's native vault.
     @GET @Path("projects/{project}/inventory")

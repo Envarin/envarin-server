@@ -76,6 +76,14 @@ After running `python3 scripts/test_workspace.py` from the client repository, ru
 
 The connected workspace lists invitation routing IDs and device eligibility via `GET /v1/access`. An active recipient can list grant metadata for the selected relationship and device via `GET /v1/sets/received/{invite}`. The response contains set and grant IDs, revision, rights and stale status. Fetching the encrypted view still requires the audited `GET /v1/sets/{set}/grants/{invite}/read` request.
 
+### Owner dashboard
+
+`GET /v1/sets/projects/{project}/dashboard` requires an active owner relationship and an unarchived project. The no-store response is scoped to the selected device. It includes current encrypted heads for local title verification, environment labels, pending proposal routes, vote counts by change and environment, deployment metadata, active recipient routes and service deadlines. The partial flag indicates other holdings in this project. The endpoint follows the inventory limits of 64 sets and 256 environments per device and project. It needs no additional schema migration or database grants beyond V26.
+
+A supplier proposal moves out of the proposal queue while its change is pending. The client joins recipient labels and deadlines from the existing access directory. It compares the latest supplier confirmation and each non-withdrawn release against the set head. Runtime verification uses the existing release evidence endpoint and a separately held receipt. Neither key names nor plaintext values, proposal contents or runtime outcomes are included in the dashboard response. Reopen the ordinary review, deployment or access flow for an authoritative check before acting.
+
+Use matching server, Flutter and Rust builds. `python3 examples/lab/flutter_check.py ../envarin` tests owner isolation, publication, expiring access, supplier confirmation, verified drift and replacement of a release.
+
 ### Invitation terms and shared comparisons
 
 Apply [V23](migrations/V23__invitation_lifetimes.sql) after V22 before upgrading the API and recovery tools. The application role needs its existing table access on `project_invite` including insert access to the new columns.
