@@ -243,7 +243,8 @@ def run(client, interactive, workspace=False, lease=None, ui_origin=None, on_wor
                GRANT UPDATE(suspended_at) ON membership TO delivery_api;
                GRANT SELECT, INSERT ON organization_owner, organization_invite, project,
                    project_environment, project_invite TO delivery_api;
-               GRANT UPDATE(archived_at) ON project TO delivery_api;
+               GRANT UPDATE(archived_at,recovery_required,continuity,recovery_request,recovery_exercise,recovery_schedule) ON project TO delivery_api;
+               GRANT EXECUTE ON FUNCTION recovery_sweep(uuid) TO delivery_api;
                GRANT UPDATE(seed,owner_device) ON project_environment TO delivery_api;
                GRANT UPDATE(accepted_by,revoked_at) ON organization_invite TO delivery_api;
                GRANT UPDATE(recipient,device,state,verification,approval,provision,acknowledgment)

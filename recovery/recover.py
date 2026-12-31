@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline PostgreSQL backup and recovery for Envarin schema V23. Connection settings come from libpq."""
+"""Offline PostgreSQL backup and recovery for Envarin schema V25. Connection settings come from libpq."""
 import argparse
 import getpass
 import hashlib
@@ -217,11 +217,34 @@ def validate_reviews(state, streams):
                         "Retired grant restored")
 
 
+def validate_coverage(state, streams):
+    """Match the current capsule to the last independently recorded publication."""
+    for row in rows(state, "project"):
+        project = row["id"]
+        last = next((f for f in reversed(streams[project]) if len(f) == 14 and
+                     f[5] in ("recovery-covered", "recovery-consumed")), None)
+        capsule = row.get("continuity")
+        if last is None:
+            # Archives captured before V25 have no coverage events.
+            require("recovery_schedule" not in row or not (row.get("recovery_required") or capsule),
+                    "Missing recovery evidence")
+            continue
+        require(row.get("recovery_required") and (capsule is not None) == (last[5] == "recovery-covered"),
+                "Recovery state differs from witness")
+        if capsule is not None:
+            # Capture preserves PostgreSQL's JSONB key order. Capsules contain
+            # ASCII protocol fields and integers, with no floating point data.
+            commitment = digest(json.dumps(capsule, ensure_ascii=False).encode())
+            actor = digest(json.dumps([project, project, commitment, None, None]).encode())
+            require(actor == last[4], "Recovery capsule differs from witness")
+
+
 def validate_streams(state, streams):
     projects = set(indexed(state, "project"))
     cursors = indexed(state, "audit_cursor", "project_id")
     require(projects and projects == set(cursors) == set(streams), "Incomplete project coverage")
     validate_reviews(state, streams)
+    validate_coverage(state, streams)
     for table, action in (("secret_rotation", "secret-rotation"), ("workload_trust", "workload-trust"), ("fleet_event", "fleet-trust"), ("distribution_event", "distribution")):
         evidence = {(project, f[6]): f[12] for project, frames in streams.items()
                     for f in frames if len(f) == 14 and f[5] == action}
@@ -291,11 +314,17 @@ def restore(execute, state, streams, *, exercise=False):
     tables = TABLES + TRANSIENT
     query = ["BEGIN;", SETTINGS, "LOCK TABLE " + ",".join(tables) + " IN ACCESS EXCLUSIVE MODE;"]
     empty = " OR ".join(f"EXISTS (SELECT FROM {table})" for table in tables)
-    query.append(f"""DO $$ BEGIN IF {empty} OR NOT EXISTS (
+    needs_coverage = any(row.get("recovery_required") or row.get("continuity") is not None for row in rows(state, "project"))
+    needs_schedule = any("recovery_schedule" in row and (row.get("recovery_required") or row.get("recovery_schedule"))
+                         for row in rows(state, "project"))
+    query.append(f"""DO $$ BEGIN IF {empty} OR ({str(needs_schedule).lower()} AND NOT EXISTS (
+        SELECT FROM pg_attribute WHERE attrelid='project'::regclass AND attname='recovery_schedule' AND NOT attisdropped)) OR ({str(needs_coverage).lower()} AND NOT EXISTS (
+        SELECT FROM pg_attribute WHERE attrelid='project'::regclass AND attname='continuity' AND NOT attisdropped))
+        OR NOT EXISTS (
         SELECT FROM pg_trigger WHERE tgrelid='project_invite'::regclass
         AND tgname='project_invite_lifetime' AND tgenabled IN ('O','A')) OR ({SCHEMA}) IS DISTINCT FROM
         ARRAY[{','.join(repr(t) for t in sorted(tables))}]::text[] THEN
-        RAISE EXCEPTION 'Need empty v23 target'; END IF; END $$;
+        RAISE EXCEPTION 'Need empty compatible target'; END IF; END $$;
         ALTER TABLE administration_event DISABLE TRIGGER project_audit;
         ALTER TABLE workload_trust DISABLE TRIGGER trust_guard;""")
     guarded = ("project_invite", "config_grant", "change_reviewer", "config_release", "schema_pipeline", "agent_job")
@@ -319,6 +348,12 @@ def restore(execute, state, streams, *, exercise=False):
     # evidence, inside the transaction. An exception aborts the entire restore.
     for table in TABLES:
         expected = literal(encode(sorted(state[table])))
+        if table == "project":
+            # Cast missing recovery fields to NULL on earlier archives.
+            expected = f"""(SELECT coalesce(jsonb_agg(row_text ORDER BY row_text COLLATE "C"),'[]')
+                FROM (SELECT (fields || value::jsonb)::text row_text
+                    FROM jsonb_array_elements_text({expected})
+                    CROSS JOIN (SELECT to_jsonb(p) AS fields FROM jsonb_populate_record(NULL::project,'{{}}') p) defaults) migrated)"""
         if table == "project_invite":
             # V19–22 archives predate the optional terms. Normalize missing
             # fields to NULL without extending any historical deadline.
@@ -330,6 +365,22 @@ def restore(execute, state, streams, *, exercise=False):
             THEN RAISE EXCEPTION 'Row mismatch'; END IF; END $$;""")
     query.append(f"""DO $$ BEGIN IF ({STREAMS}) IS DISTINCT FROM {literal(encode(streams))}
         THEN RAISE EXCEPTION 'Evidence mismatch'; END IF; END $$;""")
+    # Verify the archive before discarding in-flight authorizations. Require
+    # fresh custodian participation even on a restore within the original TTL.
+    if needs_coverage:
+        query.append("UPDATE project SET recovery_request=NULL WHERE recovery_request IS NOT NULL;")
+        # A V24 archive restored directly into V25 bypasses the migration's
+        # backfill. Anchor its current capsule only after checking the old head.
+        if not needs_schedule:
+            query.append("""DO $$ BEGIN IF EXISTS (SELECT FROM pg_trigger WHERE
+                    tgrelid='project'::regclass AND tgname='project_recovery') THEN
+                INSERT INTO administration_event(issuer,subject,action,resource_id)
+                    SELECT id::text,encode(sha256(convert_to(continuity::text,'UTF8')),'hex'),'recovery-covered',id
+                    FROM project WHERE continuity IS NOT NULL;
+                INSERT INTO administration_event(issuer,subject,action,resource_id)
+                    SELECT id::text,encode(sha256(convert_to(id::text,'UTF8')),'hex'),'recovery-consumed',id
+                    FROM project WHERE recovery_required AND continuity IS NULL;
+            END IF; END $$;""")
     query.append('ROLLBACK;' if exercise else 'COMMIT;')
     execute("\n".join(query))
 

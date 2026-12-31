@@ -45,12 +45,49 @@ def test():
     def target(query):
         return run.sql("\\connect rehearsal\n" + query)
 
-    target(old + "\n" + scripts[23])
+    target(old + "\n" + scripts[23] + "\n" + scripts[24] + "\n" + scripts[25])
     recover.restore(target, legacy, streams, exercise=True)
     state, streams = recover.capture(run.sql)
-    recover.restore(target, state, streams)
+    recover.restore(target, state, streams, exercise=True)
+    # Opaque test markers isolate the database round trip from client cryptography.
+    run.sql(scripts[24])
+    run.sql("""UPDATE project SET recovery_required=true,continuity='{"marker":"sealed"}',
+               recovery_request='{"kind":"restore"}',recovery_exercise='{"marker":"receipt"}';""")
+    protected, streams = recover.capture(run.sql)
+    recover.restore(target, protected, streams, exercise=True)
+    run.sql(scripts[25])
+    assert run.sql("SELECT recovery_request IS NULL FROM project") == 't'
+    assert run.sql("SELECT count(*) FROM audit_stream WHERE fields[6]='recovery-covered'") == '1'
+    run.sql("""UPDATE project SET recovery_schedule='{"days":7,"due":1}',
+               recovery_request=jsonb_build_object('kind','restore','nonce',gen_random_uuid(),'expires','9999999999');""")
+    assert run.sql("SELECT recovery_sweep(NULL)") == '0'
+    run.sql("UPDATE project SET recovery_request=NULL")
+    assert run.sql("SELECT recovery_sweep(NULL)") == '1'
+    assert run.sql("SELECT recovery_sweep(NULL)") == '0'
+    opened = run.sql("SELECT recovery_request->>'nonce' FROM project")
+    run.sql("""UPDATE project SET recovery_request=recovery_request || '{"expires":"1"}'::jsonb""")
+    assert run.sql("SELECT recovery_sweep(NULL)") == '0'
+    run.sql("UPDATE project SET recovery_schedule=recovery_schedule-'retry'")
+    assert run.sql("SELECT recovery_sweep(NULL)") == '1'
+    assert run.sql("SELECT recovery_request->>'nonce' FROM project") != opened
+    scheduled, frames = recover.capture(run.sql)
+    recover.continuity(protected, scheduled)
+    recover.validate_coverage(scheduled, frames)
+    forged = dict(scheduled, project=[row.replace('sealed', 'changed') for row in scheduled["project"]])
+    try:
+        recover.validate_coverage(forged, frames)
+    except recover.Rejected:
+        pass
+    else:
+        raise AssertionError("Mismatched recovery material was accepted")
+    recover.restore(target, scheduled, frames)
+    assert target("SELECT recovery_schedule->>'days' FROM project") == '7'
+    assert target("SELECT recovery_sweep(NULL)") == '0'
     assert target(deadline) == before
-    print("PASS  Legacy V22 deadlines, acceptance terms, V22 rehearsal and V23 restore")
+    assert target("""SELECT recovery_required AND recovery_request IS NULL
+                     AND continuity->>'marker'='sealed' AND recovery_exercise->>'marker'='receipt'
+                     FROM project;""") == 't'
+    print("PASS  V22 and V23 rehearsals, V24 coverage, V25 schedule retained and pending approvals discarded")
 
 
 if __name__ == "__main__":

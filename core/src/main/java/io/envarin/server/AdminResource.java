@@ -244,6 +244,8 @@ public class AdminResource {
     public Object environment(@PathParam("project") UUID project,Label label) throws SQLException {
         var actor=project(project);
         if (label==null) throw new BadRequestException();
+        if (Boolean.TRUE.equals(db.one("SELECT continuity IS NOT NULL OR recovery_required AS protected FROM project WHERE id=?",project).get("protected")))
+            throw new ClientErrorException(412);
         UUID environment=UUID.randomUUID();
         db.update("""
                 INSERT INTO project_environment(id,project_id,name,owner_device) VALUES (?,?,?,?)

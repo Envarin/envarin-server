@@ -58,6 +58,7 @@ class ReviewScheduler {
 
     void sweep() {
         run("SELECT review_sweep(NULL)", "access review events");
+        run("SELECT recovery_sweep(NULL)", "recovery exercise requests");
     }
 
     private void run(String sql, String action) {

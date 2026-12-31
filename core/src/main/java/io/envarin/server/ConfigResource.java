@@ -156,30 +156,20 @@ public class ConfigResource {
         return reply(Map.of("heads",heads,"versions",versions));
     }
 
-    // Both operations verify the same complete, signed snapshot. A preview is
-    // never a bearer permit. Restore rechecks under the transaction locks.
-    @POST @Path("recovery/{project}/{operation:check|restore}") @Consumes(APPLICATION_JSON)
-    public Response recover(@PathParam("project") UUID project, @PathParam("operation") String operation,
-                            byte[] input) throws Exception {
-        var actor=db.actor(selected);
-        var body=ConfigPacket.parse(input,512*1024);
+    @Inject ContinuityResource continuity;
+    private record Verified(List<SetInfo> sets,List<UUID> environments,Map<UUID,ConfigPacket> packets,
+                            Map<UUID,ConfigPacket> rules) {}
+
+    private Verified verifyTransfer(UUID project,AdminDb.Actor actor,UUID old,Author next,
+                                    Map<String,Object> prior,JsonNode body) throws Exception {
         var updates=body.path("updates");
         var policies=body.path("policies");
-        allow(body.isObject() && body.size()==8 && updates.isObject() && policies.isObject()
+        allow(body.size()==8 && updates.isObject() && policies.isObject()
                 && project.toString().equals(body.path("project").textValue())
-                && actor.membership().toString().equals(body.path("membership").textValue()));
-        var old=AdminDb.id(body.path("device").textValue());
-        var next=author(actor);
-        allow(!actor.device().equals(old) && next.fingerprint().equals(body.path("successor").textValue()));
-        owner(actor,project);
-        var prior=db.one("""
-                SELECT fingerprint,evidence::text AS evidence FROM member_device
-                WHERE id=? AND membership_id=? FOR UPDATE
-                """,old,actor.membership());
-        allow(prior.get("fingerprint").equals(body.path("previous").textValue()));
-        db.one("SELECT id FROM project WHERE id=? AND archived_at IS NULL FOR UPDATE",project);
-        lockGraph(project,old);
-        lockGraph(project,actor.device());
+                && actor.membership().toString().equals(body.path("membership").textValue())
+                && old.toString().equals(body.path("device").textValue())
+                && next.fingerprint().equals(body.path("successor").textValue())
+                && prior.get("fingerprint").equals(body.path("previous").textValue()));
         var sets=new ArrayList<SetInfo>();
         var packets=new TreeMap<UUID,ConfigPacket>();
         var digests=new TreeMap<String,String>();
@@ -222,6 +212,72 @@ public class ConfigResource {
         } catch (IllegalArgumentException e) {
             throw new ForbiddenException();
         }
+        return new Verified(sets,environments,packets,rules);
+    }
+
+    private void cover(UUID project,AdminDb.Actor actor,JsonNode capsule,boolean setup) throws Exception {
+        continuity.publish(project,actor,capsule,setup);
+        if (capsule==null) return;
+        var contact=capsule.path("standby");
+        var next=new Author(MemberProof.contactPin(contact),contact.path("signing"));
+        var prior=db.one("SELECT fingerprint,evidence::text AS evidence FROM member_device WHERE id=?",actor.device());
+        verifyTransfer(project,actor,actor.device(),next,prior,capsule.path("transfer"));
+    }
+
+    @PUT @Path("recovery/{project}/continuous") @Consumes(APPLICATION_JSON)
+    public void enable(@PathParam("project") UUID project,byte[] input) throws Exception {
+        var actor=db.actor(selected);
+        writeLock(project,actor);
+        var body=ConfigPacket.parse(input,512*1024);
+        if (body.has("environment")) {
+            UUID env=AdminDb.id(body.path("environment").path("id").asText());
+            String name=AdminDb.name(body.path("environment").path("name").textValue());
+            db.update("INSERT INTO project_environment(id,project_id,name,owner_device) VALUES (?,?,?,?)",
+                    env,project,name,actor.device());
+            db.event(actor,"create-environment",env);
+        }
+        cover(project,actor,body.path("capsule"),true);
+        control.invalidate(project,actor.device());
+    }
+
+    private void writeLock(UUID project,AdminDb.Actor actor) throws Exception {
+        db.one("""
+                SELECT p.id FROM project p JOIN organization_owner o USING(organization_id)
+                WHERE p.id=? AND o.membership_id=? AND p.archived_at IS NULL FOR UPDATE OF p
+                """,project,actor.membership());
+        lockGraph(project,actor.device());
+    }
+
+    // Both operations verify the same complete, signed snapshot. A preview is
+    // never a bearer permit. Restore rechecks under the transaction locks.
+    @POST @Path("recovery/{project}/{operation:check|restore}") @Consumes(APPLICATION_JSON)
+    public Response recover(@PathParam("project") UUID project, @PathParam("operation") String operation,
+                            byte[] input) throws Exception {
+        var actor=db.actor(selected);
+        var body=ConfigPacket.parse(input,512*1024);
+        var updates=body.path("updates");
+        var policies=body.path("policies");
+        allow(body.isObject() && body.size()==8 && updates.isObject() && policies.isObject()
+                && project.toString().equals(body.path("project").textValue())
+                && actor.membership().toString().equals(body.path("membership").textValue()));
+        var old=AdminDb.id(body.path("device").textValue());
+        var next=author(actor);
+        allow(!actor.device().equals(old) && next.fingerprint().equals(body.path("successor").textValue()));
+        owner(actor,project);
+        var prior=db.one("""
+                SELECT fingerprint,evidence::text AS evidence FROM member_device
+                WHERE id=? AND membership_id=? FOR UPDATE
+                """,old,actor.membership());
+        allow(prior.get("fingerprint").equals(body.path("previous").textValue()));
+        db.one("SELECT id FROM project WHERE id=? AND archived_at IS NULL FOR UPDATE",project);
+        lockGraph(project,old);
+        lockGraph(project,actor.device());
+        continuity.authorizeTransfer(project,body,"restore".equals(operation));
+        var verified=verifyTransfer(project,actor,old,next,prior,body);
+        var sets=verified.sets();
+        var environments=verified.environments();
+        var rules=verified.rules();
+        var packets=verified.packets();
         boolean retire=db.rows("""
                 SELECT id FROM config_set WHERE project_id<>? AND holder=?
                 UNION ALL SELECT id FROM project_environment WHERE project_id<>? AND owner_device=? LIMIT 1
@@ -268,10 +324,12 @@ public class ConfigResource {
     @POST @Path("projects/{project}/{set}") @Consumes(APPLICATION_JSON)
     public Response create(@PathParam("project") UUID project,@PathParam("set") UUID id,byte[] input) throws Exception {
         var actor = db.actor(selected);
-        owner(actor,project);
-        lockGraph(project,actor.device());
+        writeLock(project,actor);
+        var body=ConfigPacket.parse(input,512*1024);
+        if (body.has("coverage")) input=JSON.writeValueAsBytes(body.path("payload"));
         var set = new SetInfo(id,project,actor.device(),0,"initial");
         append(set,prepare(set,author(actor),input,"edit","all"),actor);
+        cover(project,actor,body.get("coverage"),false);
         checkCapacity(project,actor.device());
         control.invalidate(project,actor.device());
         return reply(Map.of("set",id,"revision",1));
@@ -386,8 +444,7 @@ public class ConfigResource {
         var actor = db.actor(selected);
         var project = (UUID)db.one("SELECT project_id FROM config_set WHERE id=? AND holder=?",
                 id,actor.device()).get("project_id");
-        owner(actor,project);
-        lockGraph(project,actor.device());
+        writeLock(project,actor);
         var author = author(actor);
         var heads = new TreeMap<String,SetInfo>();
         var parents = new TreeMap<String,String>();
@@ -406,7 +463,7 @@ public class ConfigResource {
         String source = pid==null ? "edit" : pid.toString();
         var body = ConfigPacket.parse(input,512*1024);
         var updates = body.path("updates");
-        if (!body.isObject() || body.size()!=(body.has("governance")?6:5)+(body.has("agents")?1:0) || !body.path("scope").isTextual() || !body.path("digest").isTextual() || !updates.isObject() || !updates.has(id.toString())
+        if (!body.isObject() || body.size()!=(body.has("governance")?6:5)+(body.has("agents")?1:0)+(body.has("coverage")?1:0) || !body.path("scope").isTextual() || !body.path("digest").isTextual() || !updates.isObject() || !updates.has(id.toString())
                 || !body.has("signature") || !body.has("previous")) throw new BadRequestException();
         current(JSON.valueToTree(parents).equals(body.get("previous")));
         var packets = new TreeMap<String,ConfigPacket>();
@@ -436,6 +493,7 @@ public class ConfigResource {
         for (var update : packets.entrySet()) {
             append(heads.get(update.getKey()),update.getValue(),actor);
         }
+        cover(project,actor,body.get("coverage"),false);
         if (!jobs.isEmpty()) {
             var policy = body.path("governance").path("policy");
             var proof = JSON.createObjectNode();
@@ -531,12 +589,18 @@ public class ConfigResource {
     @PUT @Path("distribution/{env}") @Consumes(APPLICATION_JSON)
     public Response updatePolicy(@PathParam("env") UUID env,byte[] input) throws Exception {
         var actor=db.actor(selected);
-        var project=environment(actor,env);
+        var project=(UUID)db.one("SELECT project_id FROM project_environment WHERE id=?",env).get("project_id");
+        writeLock(project,actor);
+        environment(actor,env);
+        var body=ConfigPacket.parse(input,512*1024);
+        if (body.has("coverage")) input=JSON.writeValueAsBytes(body.path("payload"));
         var device=author(actor);
         var packet=ConfigPacket.verify(input,"distribution",4,device.signing());
         int version=Math.addExact((int)latest(env).get("version"),1);
         current(packet.context().equals(List.of(project.toString(),env.toString(),device.fingerprint(),Integer.toString(version))));
         record(env,version,null,packet);
+        cover(project,actor,body.get("coverage"),false);
+        if (body.has("coverage")) control.invalidate(project,actor.device());
         return reply(Map.of("version",version));
     }
 

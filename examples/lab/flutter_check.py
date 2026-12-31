@@ -19,6 +19,48 @@ import run
 ORIGIN = "http://127.0.0.1:8148"
 
 
+def witness_project(audit, witness, binary, worker, issuer, api, passwords):
+    password = secrets.token_urlsafe(24)
+    membership.vault(binary, witness, secrets.token_urlsafe(24), password)
+    scope = [witness, "laptop", issuer, api, "lab-witness", audit["project"]]
+    for verb in ["witness-init", "witness-once"]:
+        init = verb == "witness-init"
+        anchor = [str(audit["head"]["height"]), audit["head"]["root"]] if init else []
+        result = sp.run([worker,verb,*scope,*anchor],env={**os.environ,"ENVARIN_POC_DEVICE":str(binary)},
+                        input=password+"\n"+("" if init else passwords["LAB_WITNESS_SECRET"]+"\n"),
+                        text=True,capture_output=True,timeout=40,check=True)
+    receipt = json.loads(result.stdout)
+    return receipt
+
+
+def recovery_checks(peer, line, issuer, api, passwords, tmp, binary, worker):
+    for role in ("partner", "member"):
+        membership.authorize(issuer, line(), passwords[f"LAB_{role.upper()}_PASSWORD"], f"lab-{role}")
+    audit = json.loads(line())
+    vault = tmp / "recovery-witness"
+    receipt = witness_project(audit, vault, binary, worker, issuer, api, passwords)
+    evidence = receipt["recovery"]
+    assert evidence["covered"] and evidence["exercised"] and evidence["last_exercise"] == audit["exercise"]
+    archive = vault / receipt["archive"]
+    sys.path.insert(0, str(run.ROOT / "recovery"))
+    import recover
+    state, streams = recover.capture(run.sql)
+    with archive.open() as handle:
+        next(handle)
+        assert [json.loads(row) for row in handle] == streams[audit["project"]]
+    recover.validate_coverage(state, streams)
+    run.sql("CREATE DATABASE exercise_copy")
+
+    def target(query):
+        return run.sql("\\connect exercise_copy\n" + query)
+
+    migrations = sorted((run.ROOT / "migrations").glob("V*.sql"), key=lambda f: int(f.name[1:].split("__")[0]))
+    target("\n".join(f.read_text() for f in migrations))
+    recover.restore(target, state, streams, exercise=True)
+    print(json.dumps({"path": str(archive), "pin": receipt["pin"]}), file=peer.stdin, flush=True)
+    print("PASS  CLI refresh and contribution, scheduled exercise, independent Agent receipt and offline database rehearsal")
+
+
 def deployment_checks(peer, line, issuer, api, passwords):
     # The Flutter session receives just the public key. An independent process
     # consumes a real exported packet, including the normal online checks.
@@ -99,16 +141,7 @@ def agent_checks(peer, line, issuer, api, passwords):
         rotation_checks(peer, line, issuer, api, passwords, binary, worker, Path(tmp))
         audit = json.loads(line())
         witness = Path(tmp) / "witness"
-        password = secrets.token_urlsafe(24)
-        membership.vault(binary, witness, secrets.token_urlsafe(24), password)
-        scope = [witness, "laptop", issuer, api, "lab-witness", audit["project"]]
-        for verb in ["witness-init", "witness-once"]:
-            init = verb == "witness-init"
-            anchor = [str(audit["head"]["height"]), audit["head"]["root"]] if init else []
-            result = sp.run([worker,verb,*scope,*anchor],env={**os.environ,"ENVARIN_POC_DEVICE":str(binary)},
-                            input=password+"\n"+("" if init else passwords["LAB_WITNESS_SECRET"]+"\n"),
-                            text=True,capture_output=True,timeout=40,check=True)
-        receipt = json.loads(result.stdout)
+        receipt = witness_project(audit, witness, binary, worker, issuer, api, passwords)
         package = Path(tmp) / "snapshot.jsonl"
         print(json.dumps({"path":str(witness / receipt["archive"]), "pin":receipt["pin"], "package":str(package)}),
               file=peer.stdin,flush=True)
@@ -121,6 +154,7 @@ def agent_checks(peer, line, issuer, api, passwords):
                 raise RuntimeError("Unexpected package verification status")
             if expected == 0 and json.loads(offline.stdout)["witnessed"] != receipt["head"]["height"]:
                 raise RuntimeError("Incorrect witness coverage")
+        recovery_checks(peer, line, issuer, api, passwords, Path(tmp), binary, worker)
 
 
 def lease_checks(peer, line, issuer, api, binary, tmp):
@@ -406,7 +440,8 @@ def test(issuer, api, passwords):
     ext = "dylib" if sys.platform == "darwin" else "so"
     library = client / f"target/release/libenvarin_bridge.{ext}"
     with sp.Popen(["dart", "run", "tool/check_server.dart", issuer, api, ORIGIN],
-                  cwd=client / "apps/flutter", env={**os.environ, "ENVARIN_POC_LIBRARY": str(library), "ENVARIN_TEST_LEASE":"1" if lease_fixture else "0"},
+                  cwd=client / "apps/flutter", env={**os.environ, "ENVARIN_POC_LIBRARY": str(library),
+                    "ENVARIN_POC_DEVICE":str(client/"target/release/envarin-device"), "LAB_ISSUER":issuer, "ENVARIN_TEST_LEASE":"1" if lease_fixture else "0"},
                   stdin=sp.PIPE, stdout=sp.PIPE, text=True) as peer:
         # A buffered read can consume a job and its following POLL together.
         # Apply the timeout to complete lines, not descriptor readiness.
@@ -440,7 +475,7 @@ def test(issuer, api, passwords):
             agent_checks(peer,line,issuer,api,passwords)
             if line() != "PASS" or peer.wait(timeout=15):
                 raise RuntimeError("Client integration failed")
-            print("PASS  Flutter PKCE, enrollment, customer recovery, supplier replacement, access reissue, encrypted revisions, independent verification, supplier proposals, masked review, write-only status, automatic redistribution, change review, approval, publication, history, comparison, governed rollback, live and pinned references, schema layers, strict readiness, workload enrollment, encrypted bundles, signed runtime checks, delegation, signed health, revocation, project audit replay, witness coverage, signed evidence packages, recertification, escalation, automatic suspension, grant retirement, scheduled and emergency rotation, reconciliation, direct rotation with two releases and lost retirement recovery")
+            print("PASS  Flutter PKCE, enrollment, continuous coverage, verified custodian exercise, customer recovery, supplier replacement, access reissue, encrypted revisions, independent verification, supplier proposals, masked review, write-only status, automatic redistribution, change review, approval, publication, history, comparison, governed rollback, live and pinned references, schema layers, strict readiness, workload enrollment, encrypted bundles, signed runtime checks, delegation, signed health, revocation, project audit replay, witness coverage, signed evidence packages, recertification, escalation, automatic suspension, grant retirement, scheduled and emergency rotation, reconciliation, direct rotation with two releases and lost retirement recovery")
         finally:
             if peer.poll() is None:
                 peer.kill()

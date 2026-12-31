@@ -23,7 +23,7 @@ record ConfigPacket(List<String> context, String json, String digest) {
     private static final String VERSION = "envarin.poc/config-v1";
     private static final ObjectMapper JSON = new ObjectMapper(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-            .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(6)
+            .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(12)
                     .maxStringLength(66000).build()).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final Set<String> RIGHTS = Set.of(

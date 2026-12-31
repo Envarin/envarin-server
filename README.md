@@ -91,9 +91,25 @@ Run `python3 -B examples/lab/invitation_lifetimes.py` from the server checkout f
 
 The [recovery guide](recovery/README.md) covers encrypted PostgreSQL backups, incremental recovery checkpoints, independent rollback detection and an isolated restore drill. The [managed workflow](recovery/managed.md) adds threshold approvals, scheduled captures, periodic exercises and authorized expiration of closed backup chains. [Backup key rotation](recovery/managed.md#rotate-backup-keys) covers custodian changes, compromised devices and verified suite migration. The full lab exercises both recovery paths with synthetic data.
 
+### Continuous owner recovery
+
+Apply [V24](migrations/V24__continuous_recovery.sql) and [V25](migrations/V25__recovery_exercises.sql) after V23. Use matching client, API and backup builds. V25 closes pre-upgrade requests and records current coverage. Request fresh approvals after migration. In addition to the snapshot transfer privileges below, existing lab installations need this grant.
+
+```sql
+GRANT UPDATE(recovery_required,continuity,recovery_request,recovery_exercise,recovery_schedule) ON project TO delivery_api;
+GRANT EXECUTE ON FUNCTION recovery_sweep(uuid) TO delivery_api;
+```
+
+- A customer selects enrolled devices from their own organization by independently verified fingerprint. The API checks active membership and device status, excludes the owner and counts distinct subjects from the owner's issuer. The signed plan binds the project, owner relationship, holder device, receiver public key, and each environment's roster and threshold.
+- The Flutter or CLI owner creates a fresh encrypted standby for each publication. Each environment adds a separate encryption layer, with threshold parts protected for the selected devices. Every environment is required because a set spans all of them. The server checks signed successor packets against all resulting heads, environments and distribution versions in the writing transaction. Publication rolls back if coverage fails. A pending governed batch carries its proposed coverage and leaves current coverage untouched until publication. Clients without coverage support cannot write protected projects.
+- The [continuity API](core/src/main/java/io/envarin/server/ContinuityResource.java) accepts separate exercise, live restore and policy replacement requests. Custodian contributions are dual signed and bound to the standby, purpose, random request ID, expiry and device. A policy change approval authorizes the current owner to configure a replacement. It supplies no recovery part. Requests expire in 15 minutes and are invalidated on coverage updates. Only a live quorum can execute the signed device handoff. The recovered project requires reactivation before writes resume.
+- Keep the customer card and both passwords off the service. An exercise uses real recovery material and checks the signed current heads locally. The server validates a standby signature and retains the most recent receipt. This demonstrates key possession. The client performs the content checks. The permanent project stream commits to coverage, request, contribution and exercise evidence. The customer witness signs its observed history. Verify the archive and match the exercise proof before reporting independent coverage.
+- The active holder can PUT `{"days":30,"startNow":true}` to `/v1/continuity/{project}/schedule`. The interval is 1–365 days per project. To turn scheduling off, use zero days and false. The review poller checks due projects every 60 seconds by default. It skips locked projects, archived projects, projects without coverage and active requests. Missed attempts retry daily. Successful completion restarts the interval. Scheduling opens a 15-minute challenge. The owner and custodians must still complete the exercise together. No notifications are sent.
+- Use the Flutter lab below to test automatic renewal, stale and duplicate contributions, environment addition with quorum, device revocation, restoration and blocked writes. Use the [database recovery guide](recovery/README.md) for a separate database loss exercise.
+
 ### Owner device replacement
 
-The matching Flutter client can prepare a customer-held project recovery kit. Use a disposable project and the same active owner membership. The V23 lab grants the API role these additional column privileges. Apply the same permissions to an existing lab role before using the feature.
+The matching Flutter client can prepare a customer-held project recovery kit. Use a disposable project and the same active owner membership. The V25 lab grants the API role these additional column privileges. Apply the same permissions to an existing lab role before using the feature.
 
 ```sql
 GRANT UPDATE(holder) ON config_set TO delivery_api;
@@ -117,7 +133,7 @@ The publishing client automatically renews eligible following shares after each 
 
 ### Supplier proposals in Flutter
 
-The connected client uses the existing encrypted replacement protocol. The matching API uses schema V23 without a new migration. A write permission covers a kind within a set and environment. Use a separate set to isolate a single allowed entry.
+The connected client uses the existing encrypted replacement protocol. The matching API uses schema V25. A write permission covers a kind within a set and environment. Use a separate set to isolate a single allowed entry.
 
 - `GET /v1/sets/sent/{invite}` returns the latest 100 proposal statuses for the active recipient relationship and device. It returns routing metadata without encrypted views, replacement content, reviewer names or notes.
 - `GET /v1/sets/{set}/proposals` lists pending proposals for the holder, including the grant, environment, stale flag and any pending change ID. Inspection verifies the current invitation and grant. The owner client verifies the signed proposal locally.
